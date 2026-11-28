@@ -1329,6 +1329,24 @@ int bui_image_forgotten(unsigned *seen, uint64_t *r_keys, int max)
   return (int)n;
 }
 
+static int g_image_tex_made = 0, g_image_tex_updated = 0;
+
+void bui_image_texture_counted(int made)
+{
+  if (made) {
+    g_image_tex_made++;
+  }
+  else {
+    g_image_tex_updated++;
+  }
+}
+
+void BUI_image_texture_counts(int *r_made, int *r_updated)
+{
+  *r_made = g_image_tex_made;
+  *r_updated = g_image_tex_updated;
+}
+
 static inline int imin(int a, int b)
 {
   return a < b ? a : b;

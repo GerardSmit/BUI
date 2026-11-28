@@ -32,24 +32,7 @@ void bk_image_ref_clear(BKImageRef *ref)
 void bk_image_ref_set_rgba(BKImageRef *ref, const unsigned char *rgba, int w, int h)
 {
   if (rgba && ref->kind == BK_IMREF_OWNED && ref->u.owned->x == w && ref->u.owned->y == h) {
-    /* same size: convert in place; a new key only when the pixels changed */
-    BKImBuf *ib = ref->u.owned;
-    bool changed = false;
-    for (int y = 0; y < h; y++) {
-      uint32_t row[256];
-      for (int x = 0; x < w; x += 256) {
-        const int n = BK_MIN(256, w - x);
-        uint32_t *dst = ib->rect + (size_t)y * w + x;
-        imb_premultiply_rgba(row, rgba + ((size_t)y * w + x) * 4, n);
-        if (memcmp(dst, row, sizeof(uint32_t) * (size_t)n) != 0) {
-          memcpy(dst, row, sizeof(uint32_t) * (size_t)n);
-          changed = true;
-        }
-      }
-    }
-    if (changed) {
-      imb_rekey(ib);
-    }
+    imb_write_rgba(ref->u.owned, rgba, w * 4); /* same size: in place */
     return;
   }
   bk_image_ref_clear(ref);

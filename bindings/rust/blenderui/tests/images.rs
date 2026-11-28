@@ -126,3 +126,40 @@ fn animation_frames_into_a_texture() {
     unsafe { sys::BUI_texture_free(tex) };
     assert!(blenderui::Animation::new(b"GIF89a", 0, 0).is_none());
 }
+
+struct Live(std::sync::Arc<Image>);
+impl Render for Live {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().child(img().id("live").image(self.0.clone()).w(px(16.0)).h(px(12.0)))
+    }
+}
+
+#[test]
+fn write_rgba_rewrites_a_shown_image_in_place() {
+    let solid = |rgb: [u8; 3]| [rgb[0], rgb[1], rgb[2], 255].repeat(8 * 6);
+    let live = std::sync::Arc::new(Image::from_rgba(8, 6, &solid([255, 0, 0])).unwrap());
+    assert!(!live.write_rgba(&solid([0, 0, 255])[4..]), "a short buffer is rejected");
+    assert!(!live.write_rgba(&[0; 8 * 6 * 4 + 4]), "another size is rejected");
+    assert_eq!(&live.to_rgba()[..4], &[255, 0, 0, 255], "a rejected write changes nothing");
+    Application::headless().run(|cx| {
+        let opts = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds { origin: point(px(0.0), px(0.0)), size: size(px(64.0), px(64.0)) })),
+            ..Default::default()
+        };
+        let shown = live.clone();
+        let win = cx.open_window(opts, move |_, cx| cx.new(|_| Live(shown))).unwrap();
+        let center = |cx: &mut App| {
+            let b = cx.element_bounds(win.id, "live").unwrap();
+            let (pw, _, px) = cx.draw(win.id);
+            px[(b.origin.y as usize + 6) * pw + b.origin.x as usize + 8] & 0xffffff
+        };
+        assert_eq!(center(cx), 0xff0000);
+        let before = blenderui::image_stats();
+        for (rgb, want) in [([0, 0, 255], 0x0000ff), ([0, 255, 0], 0x00ff00)] {
+            assert!(live.write_rgba(&solid(rgb)));
+            assert_eq!(center(cx), want, "the next draw shows the new pixels");
+        }
+        let after = blenderui::image_stats();
+        assert_eq!(after.textures, before.textures, "no new texture: {after:?}");
+    });
+}

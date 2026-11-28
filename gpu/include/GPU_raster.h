@@ -174,6 +174,9 @@ void BUI_raster_image(BuiRaster *r,
  * free their copy (images too big for the atlas keep a texture of their own).
  * Any thread. The kit calls it when it frees a decoded image. */
 void BUI_image_forget(uint64_t key);
+/* Image textures of their own (bigger than the atlas, streams) the GPU
+ * renderers made, and stream frames they updated into one in place, since start. */
+void BUI_image_texture_counts(int *r_made, int *r_updated);
 /* Images up to this many pixels on a side share the GPU atlas; bigger ones
  * get a texture of their own (forget those with BUI_image_forget). */
 #define BUI_IMAGE_ATLAS_MAX 2047

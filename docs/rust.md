@@ -448,7 +448,11 @@ canvas, `CellRender::Image` is a data-table image column and
 `set_image_budget` see and size the shared cache. Animated GIF and WebP
 play (paused while off screen); `<img frame="2">` holds a frame,
 `set_reduced_motion(true)` holds them all, and `Animation` steps one
-yourself (`Image::update_texture` for Dear ImGui). See
+yourself (`Image::update_texture` for Dear ImGui). A live frame (a game
+view, a camera) keeps one `Arc<Image>` in the tree and rewrites it with
+`image.write_rgba(&rgba)` (same size; `false` otherwise), then marks the
+window dirty: the GPU updates that image's one texture in place, with no new
+texture or allocation per frame (`image_stats().textures` counts them). See
 [Images](https://bui.preetham.top/docs/concepts/images/).
 
 `<video src="intro.mp4" loop poster="intro.jpg" />` plays a video file (muted

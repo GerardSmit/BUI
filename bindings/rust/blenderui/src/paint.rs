@@ -17,16 +17,19 @@ use blenderui_sys as sys;
 /// allocation of premultiplied pixels). Every format and every binding goes
 /// through the same C decoders: PNG, JPEG, WebP, GIF, BMP, TGA, QOI, Radiance
 /// HDR, PNM and SVG. Cheap to share (`Arc<Image>`) and to pass every frame:
-/// the canvas borrows it, nothing is copied or converted per frame.
+/// the canvas borrows it, nothing is copied or converted per frame. A
+/// live frame (a game, a camera) rewrites its pixels with
+/// [`Image::write_rgba`]: one texture, updated in place.
 pub struct Image {
     pub width: u32,
     pub height: u32,
     ib: std::ptr::NonNull<sys::BKImBuf>,
 }
 
-// SAFETY: a BKImBuf is never written after it is made, and only Drop frees it.
+// SAFETY: a BKImBuf is written only by `write_rgba` on the UI thread, which
+// also draws it, and only Drop frees it.
 unsafe impl Send for Image {}
-// SAFETY: as above: shared references only read it.
+// SAFETY: as above: other shared references only read it.
 unsafe impl Sync for Image {}
 
 impl Image {
@@ -46,6 +49,21 @@ impl Image {
         }
         // SAFETY: `rgba` holds the `width * height * 4` bytes the kit reads.
         Self::wrap(unsafe { sys::BK_imbuf_from_rgba(rgba.as_ptr(), width as i32, height as i32, 0) })
+    }
+
+    /// Replaces the pixels with straight-alpha RGBA of the same size
+    /// (`width * height * 4` bytes; copied once), on the UI thread, while
+    /// windows keep showing this image: each draws the new pixels at its next
+    /// redraw (mark it dirty), and the GPU updates the image's one texture in
+    /// place. `false`, nothing changed, for any other length.
+    #[must_use]
+    pub fn write_rgba(&self, rgba: &[u8]) -> bool {
+        if rgba.len() != self.width as usize * self.height as usize * 4 {
+            return false;
+        }
+        // SAFETY: `rgba` holds the `width * height * 4` bytes the kit reads;
+        // the kit writes only the pixels this image owns.
+        unsafe { sys::BK_imbuf_write_rgba(self.ib.as_ptr(), rgba.as_ptr(), self.width as i32, self.height as i32, 0) != 0 }
     }
 
     /// Decode an encoded image, fitted within `max_w` x `max_h` (0: no limit;

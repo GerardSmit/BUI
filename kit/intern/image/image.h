@@ -81,6 +81,9 @@ BKImBuf *imb_crop(BKImBuf *ib, int x, int y, int w, int h);
 BKImBuf *imb_orient(BKImBuf *ib, int orientation);
 /* A fresh key: the pixels changed in place (GPU atlases upload again). */
 void imb_rekey(BKImBuf *ib);
+/* Straight RGBA rows (`stride` bytes apart) of ib's size into its one ARGB
+ * frame, premultiplied in place; rekeyed only when a pixel changed (returned). */
+bool imb_write_rgba(BKImBuf *ib, const uint8_t *rgba, int stride);
 /* Straight RGBA (8 bits, any stride) <-> premultiplied 0xAARRGGBB rows. */
 void imb_premultiply_rgba(uint32_t *dst, const uint8_t *rgba, int n);
 void imb_unpremultiply(uint8_t *rgba, const uint32_t *src, int n);

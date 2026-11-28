@@ -57,7 +57,7 @@ let logo = std::sync::Arc::new(blenderui::Image::open("logo.webp").unwrap());
 img().image(logo.clone());
 ```
 
-`blenderui::Image` also has `decode(bytes, max_w, max_h)`, `from_rgba`, `to_rgba` and `texture()`. The data table has an image column (`CellRender::Image`: the cell's text is a path) and the virtual list's chat messages show `Record::media`; both load only the rows on screen.
+`blenderui::Image` also has `decode(bytes, max_w, max_h)`, `from_rgba`, `to_rgba` and `texture()`. For a live frame (a game view), keep one `Arc<Image>` in the tree and call `image.write_rgba(&rgba)` each frame (same size, else `false`), then mark the window dirty: the GPU updates the image's one texture in place. The data table has an image column (`CellRender::Image`: the cell's text is a path) and the virtual list's chat messages show `Record::media`; both load only the rows on screen.
 
 </Tab>
 <Tab label="JavaScript">
@@ -101,6 +101,11 @@ BKImBuf *ib = BK_imbuf_load("logo.webp", 256, 256);   /* fit within, never upsca
 int w, h, frames = BK_imbuf_size(ib, &w, &h);
 const uint32_t *px = BK_imbuf_pixels(ib, 0);          /* premultiplied 0xAARRGGBB */
 BK_imbuf_free(ib);
+
+/* a live frame: the same image rewritten in place, one GPU texture updated */
+BKImBuf *view = BK_imbuf_from_rgba(frame, 1862, 1052, 0);
+BK_node_set_imbuf(node, view);
+BK_imbuf_write_rgba(view, next_frame, 1862, 1052, 0);  /* each frame; 0 for another size */
 ```
 
 </Tab>

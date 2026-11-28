@@ -376,6 +376,11 @@ BKImBuf *BK_imbuf_decode(const void *data, size_t len, int max_w, int max_h);
 BKImBuf *BK_imbuf_load(const char *path, int max_w, int max_h);
 BKImBuf *BK_imbuf_from_rgba(const unsigned char *rgba, int w, int h, int stride); /* straight RGBA */
 BKImBuf *BK_imbuf_from_argb(const uint32_t *argb, int w, int h); /* premultiplied */
+/* Replaces a still image's pixels with straight RGBA of its size (w x h), in
+ * place, on the UI thread: what shows it draws the new pixels at its next
+ * redraw, and the GPU renderers update its one texture rather than make one
+ * (no allocation). 0, nothing changed, for another size or an animation. */
+int BK_imbuf_write_rgba(BKImBuf *ib, const unsigned char *rgba, int w, int h, int stride);
 void BK_imbuf_free(BKImBuf *ib);
 int BK_imbuf_size(const BKImBuf *ib, int *r_w, int *r_h); /* returns the frame count */
 int BK_imbuf_format(const BKImBuf *ib);
@@ -452,6 +457,7 @@ typedef struct BKImageStats {
   int entries, pending; /* cached entries, decodes queued or running */
   int decoded, failed, cancelled, evicted; /* since start (or BK_image_exit) */
   double decode_ms; /* time the workers spent decoding, since the process started */
+  int textures, texture_updates; /* GPU textures made for images / updated in place, since start */
 } BKImageStats;
 void BK_image_set_budget(size_t bytes); /* default 256 MiB */
 void BK_image_set_threads(int n);       /* 0 = cores - 1, at most 4; before the first request */

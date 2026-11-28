@@ -129,6 +129,10 @@ canvas item's `frame` (or `BK_node_set_image_frame`) holds frame `n - 1`,
 and `BK_set_animations(0)` holds them all. To step one yourself:
 `BK_anim_open`, then `BK_anim_next` for each frame and its delay;
 `BK_imbuf_texture_update` puts a frame into a texture.
+`BK_imbuf_write_rgba(ib, rgba, w, h, stride)` rewrites a still image's pixels
+in place (a live view shown with `BK_node_set_imbuf` or a canvas item's
+`imbuf`): at the next redraw the GPU renderers update its one texture rather
+than make a new one (`BKImageStats.textures` / `texture_updates` count them).
 
 ## Video
 

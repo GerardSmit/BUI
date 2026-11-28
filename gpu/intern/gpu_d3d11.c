@@ -1321,6 +1321,7 @@ int bui_gpu_image_tex(BuiGpu *g, uint64_t key, uint64_t base, int stream, int fo
     {
       if (t->key != key) { /* the stream's next frame: in place, no new texture */
         big_upload(g, t, 0, px, stride);
+        bui_image_texture_counted(0);
         t->key = key;
       }
       t->used = g->frame;
@@ -1357,6 +1358,7 @@ int bui_gpu_image_tex(BuiGpu *g, uint64_t key, uint64_t base, int stream, int fo
     memset(t, 0, sizeof(*t));
     return 0;
   }
+  bui_image_texture_counted(1);
   t->key = key;
   t->base = base;
   t->used = g->frame;

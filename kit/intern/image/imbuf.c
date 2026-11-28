@@ -86,6 +86,28 @@ void imb_rekey(BKImBuf *ib)
   ib->key = imb_new_key();
 }
 
+bool imb_write_rgba(BKImBuf *ib, const uint8_t *rgba, int stride)
+{
+  const int w = ib->x;
+  bool changed = false;
+  for (int y = 0; y < ib->y; y++) {
+    uint32_t row[256];
+    for (int x = 0; x < w; x += 256) {
+      const int n = BK_MIN(256, w - x);
+      uint32_t *dst = ib->rect + (size_t)y * w + x;
+      imb_premultiply_rgba(row, rgba + (size_t)y * stride + (size_t)x * 4, n);
+      if (memcmp(dst, row, sizeof(uint32_t) * (size_t)n) != 0) {
+        memcpy(dst, row, sizeof(uint32_t) * (size_t)n);
+        changed = true;
+      }
+    }
+  }
+  if (changed) {
+    imb_rekey(ib);
+  }
+  return changed;
+}
+
 /* A new buffer of w x h carrying `ib`'s metadata (frames, delays, source). */
 static BKImBuf *imb_alloc_like(const BKImBuf *ib, int w, int h)
 {
@@ -104,7 +126,10 @@ static BKImBuf *imb_alloc_like(const BKImBuf *ib, int w, int h)
 
 void BK_imbuf_free(BKImBuf *ib)
 {
-  if (ib && !ib->stream && (ib->x > BUI_IMAGE_ATLAS_MAX || ib->y > BUI_IMAGE_ATLAS_MAX)) {
+  if (ib && ib->stream && ib->ftype != BK_IMAGE_VIDEO) {
+    BUI_image_forget(ib->stream); /* rewritten in place (BK_imbuf_write_rgba): its texture */
+  }
+  else if (ib && !ib->stream && (ib->x > BUI_IMAGE_ATLAS_MAX || ib->y > BUI_IMAGE_ATLAS_MAX)) {
     BUI_image_forget(ib->key); /* its own GPU texture goes with it (a stream's, with its movie) */
   }
   MEM_freeN(ib); /* one block (MEM_freeN(NULL) is a no-op) */
@@ -481,6 +506,23 @@ BKImBuf *BK_imbuf_from_rgba(const unsigned char *rgba, int w, int h, int stride)
     imb_premultiply_rgba(ib->rect + (size_t)y * w, rgba + (size_t)y * stride, w);
   }
   return ib;
+}
+
+int BK_imbuf_write_rgba(BKImBuf *ib, const unsigned char *rgba, int w, int h, int stride)
+{
+  if (!ib || !rgba || ib->x != w || ib->y != h || ib->frames != 1 || ib->format != BUI_PIXMAP_ARGB ||
+      ib->ftype == BK_IMAGE_VIDEO)
+  {
+    return 0;
+  }
+  if (!ib->stream) {
+    if (ib->x > BUI_IMAGE_ATLAS_MAX || ib->y > BUI_IMAGE_ATLAS_MAX) {
+      BUI_image_forget(ib->key); /* its own texture: the stream's replaces it */
+    }
+    ib->stream = imb_new_key(); /* one GPU texture from now on, updated in place */
+  }
+  imb_write_rgba(ib, rgba, stride > 0 ? stride : w * 4);
+  return 1;
 }
 
 BKImBuf *BK_imbuf_from_argb(const uint32_t *argb, int w, int h)

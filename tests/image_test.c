@@ -353,6 +353,113 @@ static void test_animation_api(void)
 }
 
 /* FNV over the pixels of x0..x1 x y0..y1 */
+/* One image item showing `ib` over the canvas' first w x h pixels. */
+static void show_imbuf(BKNode *canvas, const BKImBuf *ib, int w, int h)
+{
+  const float box[4] = {0, 0, (float)w, (float)h};
+  BKCanvasItem it;
+  memset(&it, 0, sizeof(it));
+  it.id = 1;
+  it.type = BK_ITEM_IMAGE;
+  it.coords = box;
+  it.ncoords = 4;
+  it.imbuf = ib;
+  BK_canvas_put_item(canvas, 0, &it);
+  BK_canvas_truncate(canvas, 1);
+}
+
+static void fill_rgba(unsigned char *rgba, int n, unsigned r, unsigned g, unsigned b)
+{
+  for (int i = 0; i < n; i++) {
+    rgba[i * 4 + 0] = (unsigned char)r;
+    rgba[i * 4 + 1] = (unsigned char)g;
+    rgba[i * 4 + 2] = (unsigned char)b;
+    rgba[i * 4 + 3] = 255;
+  }
+}
+
+/* Frames of a live view (a game) at w x h, rewritten in place with
+ * BK_imbuf_write_rgba. Returns the seconds `frames` frames took; the GPU
+ * texture counts go to r_made, r_updated. */
+static double live_frames(BKContext *ctx, BKNode *canvas, BuiRaster *r, int w, int h, int frames,
+                          int *r_made, int *r_updated)
+{
+  const size_t n = (size_t)w * h;
+  unsigned char *frame[2] = {(unsigned char *)malloc(n * 4), (unsigned char *)malloc(n * 4)};
+  fill_rgba(frame[0], (int)n, 255, 0, 0);
+  fill_rgba(frame[1], (int)n, 0, 0, 255);
+  BKImBuf *ib = BK_imbuf_from_rgba(frame[0], w, h, 0);
+  show_imbuf(canvas, ib, w, h);
+  BK_render(ctx, r, w, h, 1);
+  int made0, updated0;
+  BUI_image_texture_counts(&made0, &updated0);
+  const double t0 = now_s();
+  for (int i = 1; i <= frames; i++) {
+    CHECK(BK_imbuf_write_rgba(ib, frame[i & 1], w, h, 0));
+    show_imbuf(canvas, ib, w, h);
+    BK_render(ctx, r, w, h, 0);
+  }
+  const uint32_t *px = BUI_raster_pixels(r); /* waits for the GPU */
+  const double seconds = now_s() - t0;
+  const unsigned blue = frames & 1 ? 255 : 0;
+  CHECK(near_rgb(px[(size_t)(h / 2) * w + w / 2], 255 - blue, 0, blue, 1)); /* the last frame */
+  BUI_image_texture_counts(r_made, r_updated);
+  *r_made -= made0;
+  *r_updated -= updated0;
+  BK_canvas_truncate(canvas, 0);
+  BK_render(ctx, r, w, h, 1);
+  BK_imbuf_free(ib);
+  free(frame[0]);
+  free(frame[1]);
+  return seconds;
+}
+
+static void test_write_rgba(void)
+{
+  unsigned char rgba[8 * 6 * 4];
+  fill_rgba(rgba, 8 * 6, 255, 0, 0);
+  BKImBuf *ib = BK_imbuf_from_rgba(rgba, 8, 6, 0);
+  const uint64_t blocks = MEM_get_memory_blocks_in_use();
+  fill_rgba(rgba, 8 * 6, 0, 0, 255);
+  CHECK(!BK_imbuf_write_rgba(ib, rgba, 6, 8, 0)); /* another size */
+  CHECK(!BK_imbuf_write_rgba(ib, NULL, 8, 6, 0));
+  CHECK(BK_imbuf_pixels(ib, 0)[0] == 0xFFFF0000u); /* unchanged */
+  CHECK(BK_imbuf_write_rgba(ib, rgba, 8, 6, 0));
+  CHECK(BK_imbuf_pixels(ib, 0)[0] == 0xFF0000FFu && BK_imbuf_pixels(ib, 0)[47] == 0xFF0000FFu);
+  CHECK(MEM_get_memory_blocks_in_use() == blocks); /* in place */
+  BK_imbuf_free(ib);
+
+  size_t len;
+  unsigned char *gif = slurp("anim.gif", &len);
+  BKImBuf *anim = BK_imbuf_decode(gif, len, 0, 0);
+  unsigned char frame[8 * 8 * 4] = {0};
+  CHECK(anim && !BK_imbuf_write_rgba(anim, frame, 8, 8, 0)); /* animations are not rewritten */
+  BK_imbuf_free(anim);
+  free(gif);
+
+  /* a game view's frames: one GPU texture, updated in place */
+  const int W = 1862, H = 1052, FRAMES = 100;
+  BKNode *canvas = BK_node_new("canvas");
+  BKContext *ctx = BK_context_new(canvas);
+  BuiRaster *r = BUI_raster_create(W, H);
+  int made, updated;
+  const double cpu = live_frames(ctx, canvas, r, W, H, FRAMES, &made, &updated);
+  printf("write_rgba %dx%d, software raster: %.2f ms a frame\n", W, H, cpu * 1000.0 / FRAMES);
+  if (BUI_raster_gpu_attach(r, NULL, 1) && BUI_raster_is_gpu(r)) {
+    BK_render(ctx, r, W, H, 1);
+    const double kept = live_frames(ctx, canvas, r, W, H, FRAMES, &made, &updated);
+    printf("write_rgba, GPU: %.2f ms a frame, %d textures made, %d updated in place\n",
+           kept * 1000.0 / FRAMES, made, updated);
+    CHECK(made == 1 && updated == FRAMES - 1); /* the first write makes it its own */
+  }
+  else {
+    printf("note: no GPU device: the GPU texture path was not exercised\n");
+  }
+  BK_context_free(ctx);
+  BK_node_free(canvas);
+  BUI_raster_free(r);
+}
+
 static uint64_t box_hash(const uint32_t *px, int stride, int x0, int y0, int x1, int y1)
 {
   uint64_t h = 1469598103934665603ull;
@@ -638,6 +745,7 @@ int main(void)
   test_animation();
   test_corrupt();
   test_animation_api();
+  test_write_rgba();
   CHECK(MEM_get_memory_blocks_in_use() == blocks0); /* decoders free everything */
   test_cache();
   test_playback();

@@ -168,6 +168,11 @@ pub struct BKImageStats {
     pub evicted: c_int,
     /// Time the workers spent decoding (ms).
     pub decode_ms: f64,
+    /// GPU textures made for images (bigger than the atlas, or rewritten
+    /// in place), since start.
+    pub textures: c_int,
+    /// Rewritten images' pixels put into their texture in place, since start.
+    pub texture_updates: c_int,
 }
 
 /// CSS object-fit (`BK_FIT_*`).
@@ -259,6 +264,7 @@ unsafe extern "C" {
     pub fn BK_imbuf_decode(data: *const c_void, len: usize, max_w: c_int, max_h: c_int) -> *mut BKImBuf;
     pub fn BK_imbuf_load(path: *const c_char, max_w: c_int, max_h: c_int) -> *mut BKImBuf;
     pub fn BK_imbuf_from_rgba(rgba: *const c_uchar, w: c_int, h: c_int, stride: c_int) -> *mut BKImBuf;
+    pub fn BK_imbuf_write_rgba(ib: *mut BKImBuf, rgba: *const c_uchar, w: c_int, h: c_int, stride: c_int) -> c_int;
     pub fn BK_imbuf_free(ib: *mut BKImBuf);
     pub fn BK_imbuf_size(ib: *const BKImBuf, r_w: *mut c_int, r_h: *mut c_int) -> c_int;
     pub fn BK_imbuf_pixels(ib: *const BKImBuf, frame: c_int) -> *const u32;

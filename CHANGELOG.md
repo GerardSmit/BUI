@@ -7,6 +7,10 @@ All notable changes to **blenderui** (BUI). The format follows
 ## [Unreleased]
 
 ### Added
+- **Images rewritten in place** for live frames (a game view): `Image::write_rgba` (Rust) and
+  `BK_imbuf_write_rgba` (C) replace a shown image's pixels, and the GPU renderers update its one texture in place
+  (the video-stream path) instead of placing every frame anew; `BKImageStats.textures` / `texture_updates` count
+  image textures made and updated.
 - **Custom themes.** A theme file (JSON, in gpui-kit's shape, with Blender's own names for the colors) adds your
   own themes to Dark and Light: `bui.load_theme(path_or_text)`, `blenderui::load_theme` / `load_theme_file`,
   `app.loadTheme`, `bui.load_theme` (Lua), `BK_theme_load_file` / `BK_theme_load_json` (C), then `set_theme(name)`.

@@ -729,6 +729,7 @@ void BK_image_stats(BKImageStats *r)
   double decode_s;
   r->pending = bk_loader_pending(&decode_s);
   r->decode_ms = decode_s * 1000.0;
+  BUI_image_texture_counts(&r->textures, &r->texture_updates);
 }
 
 void BK_image_prefetch(const char *src, int w, int h, int fit)

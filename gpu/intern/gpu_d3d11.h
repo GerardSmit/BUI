@@ -129,6 +129,8 @@ unsigned bui_texture_free_gen(void);
 /* Keys BUI_image_forget named since `*seen` (advanced): their count, or -1
  * when more went by than the log keeps (free whatever isn't in use). */
 int bui_image_forgotten(unsigned *seen, uint64_t *r_keys, int max);
+/* Counts a bui_gpu_image_tex texture made (or else updated in place). */
+void bui_image_texture_counted(int made);
 
 /* Sets a rect of the frame to transparent (BUI_raster_clear of an alpha frame). */
 void bui_gpu_clear(BuiGpu *g, int x, int y, int w, int h);
