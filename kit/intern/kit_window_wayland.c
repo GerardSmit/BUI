@@ -161,6 +161,7 @@ struct BKWindow {
   int last_n;           /* damage of the last presented frame, to refresh the other buffer */
   int last_rects[MAX_RECTS][4];
   bool last_full;
+  int opaque_w, opaque_h;
   Timer timers[MAX_TIMERS];
   struct BKWindow *next;
 };
@@ -293,10 +294,7 @@ static bool buf_create(BKWindow *win, Buf *b, int w, int h)
     return false;
   }
   struct wl_shm_pool *pool = wl_shm_create_pool(g.shm, fd, (int32_t)size);
-  /* ARGB8888 is premultiplied: the raster's frame when it keeps alpha (transparent) */
-  b->buffer = wl_shm_pool_create_buffer(pool, 0, w, h, stride,
-                                        BUI_raster_alpha(win->raster) ? WL_SHM_FORMAT_ARGB8888 :
-                                                                        WL_SHM_FORMAT_XRGB8888);
+  b->buffer = wl_shm_pool_create_buffer(pool, 0, w, h, stride, WL_SHM_FORMAT_ARGB8888);
   wl_shm_pool_destroy(pool);
   close(fd);
   wl_buffer_add_listener(b->buffer, &buffer_listener, win);
@@ -330,12 +328,42 @@ static Buf *buf_acquire(BKWindow *win, int w, int h)
   return NULL;
 }
 
-static void copy_rect(Buf *b, const uint32_t *src, int stride_px, const int r[4])
+static void copy_px(uint32_t *dst, const uint32_t *src, size_t n, uint32_t opaque_alpha)
+{
+  if (!opaque_alpha) {
+    memcpy(dst, src, n * 4);
+    return;
+  }
+  for (size_t i = 0; i < n; i++) {
+    dst[i] = src[i] | opaque_alpha;
+  }
+}
+
+static void copy_rect(Buf *b, const uint32_t *src, int stride_px, const int r[4], uint32_t opaque_alpha)
 {
   for (int y = r[1]; y < r[1] + r[3]; y++) {
-    memcpy(b->data + (size_t)y * (size_t)b->w + r[0], src + (size_t)y * (size_t)stride_px + r[0],
-           (size_t)r[2] * 4);
+    copy_px(b->data + (size_t)y * (size_t)b->w + r[0], src + (size_t)y * (size_t)stride_px + r[0],
+            (size_t)r[2], opaque_alpha);
   }
+}
+
+static void opaque_region_sync(BKWindow *win, bool opaque)
+{
+  const int w = opaque ? win->lw : 0, h = opaque ? win->lh : 0;
+  if (w == win->opaque_w && h == win->opaque_h) {
+    return;
+  }
+  struct wl_region *region = NULL;
+  if (w > 0 && h > 0) {
+    region = wl_compositor_create_region(g.compositor);
+    wl_region_add(region, 0, 0, w, h);
+  }
+  wl_surface_set_opaque_region(win->surface, region);
+  if (region) {
+    wl_region_destroy(region);
+  }
+  win->opaque_w = w;
+  win->opaque_h = h;
 }
 
 /* -- DMA_BUF images on subsurfaces (BKCutout) -- */
@@ -685,8 +713,6 @@ static bool cutout_alpha(BKWindow *win)
     return false;
   }
   BUI_raster_set_alpha(win->raster, want);
-  buf_destroy(&win->bufs[0]);
-  buf_destroy(&win->bufs[1]);
   return true;
 }
 
@@ -709,6 +735,8 @@ static void present(BKWindow *win, Buf *b, int all)
   const int w = BUI_raster_width(win->raster), h = BUI_raster_height(win->raster);
   const uint32_t *px = BUI_raster_pixels(win->raster);
   const int(*rects)[4] = NULL;
+  const bool opaque = !BUI_raster_alpha(win->raster);
+  const uint32_t opaque_alpha = opaque ? 0xFF000000u : 0u;
   const int n = all ? 0 : BUI_raster_damage(win->raster, &rects);
   const bool damaged_all = all || n > MAX_RECTS;
   if (!damaged_all && n == 0) {
@@ -716,14 +744,14 @@ static void present(BKWindow *win, Buf *b, int all)
   }
   /* this buffer holds the frame before the last: it needs that frame's damage too */
   if (damaged_all || !b->valid || win->last_full) {
-    memcpy(b->data, px, (size_t)w * (size_t)h * 4);
+    copy_px(b->data, px, (size_t)w * (size_t)h, opaque_alpha);
   }
   else {
     for (int i = 0; i < win->last_n; i++) {
-      copy_rect(b, px, w, win->last_rects[i]);
+      copy_rect(b, px, w, win->last_rects[i], opaque_alpha);
     }
     for (int i = 0; i < n; i++) {
-      copy_rect(b, px, w, rects[i]);
+      copy_rect(b, px, w, rects[i], opaque_alpha);
     }
   }
   /* the surface changed only where this frame's raster did */
@@ -740,15 +768,18 @@ static void present(BKWindow *win, Buf *b, int all)
     memcpy(win->last_rects[i], rects[i], sizeof(int) * 4);
   }
 #  ifdef BUI_WL_CHECK /* debug builds: the damage-limited copy must equal the raster */
-  if (memcmp(b->data, px, (size_t)w * (size_t)h * 4) != 0) {
-    fprintf(stderr, "kit_window_wayland: presented buffer differs from the raster\n");
-    abort();
+  for (size_t i = 0; i < (size_t)w * (size_t)h; i++) {
+    if (b->data[i] != (px[i] | opaque_alpha)) {
+      fprintf(stderr, "kit_window_wayland: presented buffer differs from the raster\n");
+      abort();
+    }
   }
 #  endif
   b->valid = true;
   b->busy = true;
   win->frame_cb = wl_surface_frame(win->surface);
   wl_callback_add_listener(win->frame_cb, &frame_listener, win);
+  opaque_region_sync(win, opaque);
   wl_surface_set_buffer_scale(win->surface, win->bscale);
   wl_surface_attach(win->surface, b->buffer, 0, 0);
   wl_surface_commit(win->surface);
@@ -2018,7 +2049,7 @@ void bk_wl_window_wm(BKWindow *win, const char *key, double a, double b)
   }
   else if (!strcmp(key, "transparent") && (a != 0) != win->transparent) {
     win->transparent = a != 0;
-    cutout_alpha(win); /* new buffers in the other format */
+    cutout_alpha(win);
     win->full = 1;
     win->render_pending = 1;
   }
