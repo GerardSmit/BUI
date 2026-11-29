@@ -460,7 +460,9 @@ frame a Vulkan renderer already holds on the same GPU needs no copy at all:
 device_uuid)` shows the image memory it exported as an opaque fd
 (`R8G8B8A8_UNORM`, optimal tiling, one mip), imported once through
 `GL_EXT_memory_object_fd`; call `image.memory_changed()` and
-`window.repaint()` after each frame is written, and fall back to
+`window.repaint()` after each frame is written (a renderer that cycles
+through several images gives them all to `Image::from_memory_fds` and calls
+`image.show_memory(index)` instead), and fall back to
 `write_rgba` when `image.memory_state()` is `MemoryState::Unsupported` (the
 software raster, no extension, another GPU). See
 [Images](https://bui.preetham.top/docs/concepts/images/).

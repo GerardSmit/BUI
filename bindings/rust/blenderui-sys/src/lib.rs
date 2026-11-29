@@ -175,6 +175,15 @@ pub struct BKImageStats {
     pub texture_updates: c_int,
 }
 
+/// One exported GPU memory of an image (`BK_imbuf_from_memory_fds`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct BKImBufMemoryFd {
+    pub fd: c_int,
+    pub dedicated: c_int,
+    pub allocation_size: u64,
+}
+
 /// CSS object-fit (`BK_FIT_*`).
 pub const BK_FIT_FILL: c_int = 0;
 pub const BK_FIT_CONTAIN: c_int = 1;
@@ -267,6 +276,9 @@ unsafe extern "C" {
     pub fn BK_imbuf_write_rgba(ib: *mut BKImBuf, rgba: *const c_uchar, w: c_int, h: c_int, stride: c_int) -> c_int;
     pub fn BK_imbuf_from_memory_fd(fd: c_int, allocation_size: u64, dedicated: c_int, w: c_int, h: c_int,
                                    device_uuid: *const u8) -> *mut BKImBuf;
+    pub fn BK_imbuf_from_memory_fds(memories: *const BKImBufMemoryFd, count: c_int, w: c_int, h: c_int,
+                                    device_uuid: *const u8) -> *mut BKImBuf;
+    pub fn BK_imbuf_show_memory(ib: *mut BKImBuf, index: c_int) -> c_int;
     pub fn BK_imbuf_memory_state(ib: *const BKImBuf) -> c_int;
     pub fn BK_imbuf_memory_changed(ib: *mut BKImBuf);
     pub fn BK_imbuf_free(ib: *mut BKImBuf);

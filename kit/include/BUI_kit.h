@@ -392,12 +392,28 @@ int BK_imbuf_write_rgba(BKImBuf *ib, const unsigned char *rgba, int w, int h, in
  * here on failure (NULL). */
 BKImBuf *BK_imbuf_from_memory_fd(int fd, uint64_t allocation_size, int dedicated, int w, int h,
                                  const uint8_t device_uuid[16]);
-/* Whether the raster that drew such an image last shows it: -1 it can't (the
- * software raster, no GL_EXT_memory_object_fd, another device than
- * GL_DEVICE_UUID_EXT, or not such an image), 0 not drawn yet, 1 imported and
- * drawn. On -1 show the frames with BK_imbuf_write_rgba instead. */
+/* One image over several such memories of the same size and device (the
+ * frames a producer cycles through), each imported once at its first draw:
+ * the image keeps its identity while BK_imbuf_show_memory picks which one is
+ * drawn, so what shows it need not be rebuilt. Shows the first. Takes every
+ * fd, as above; NULL for none or more than 16. */
+typedef struct BKImBufMemoryFd {
+  int fd;
+  int dedicated;
+  uint64_t allocation_size;
+} BKImBufMemoryFd;
+BKImBuf *BK_imbuf_from_memory_fds(const BKImBufMemoryFd *memories, int count, int w, int h,
+                                  const uint8_t device_uuid[16]);
+/* Draws memory `index` from now on, as new pixels (BK_imbuf_memory_changed
+ * is implied). 0, nothing changed, for an index it doesn't have. */
+int BK_imbuf_show_memory(BKImBuf *ib, int index);
+/* Whether the rasters that drew such an image's memories last show them: -1
+ * one can't (the software raster, no GL_EXT_memory_object_fd, another device
+ * than GL_DEVICE_UUID_EXT, or not such an image), 0 none drawn yet, 1
+ * imported and drawn. On -1 show the frames with BK_imbuf_write_rgba instead. */
 int BK_imbuf_memory_state(const BKImBuf *ib);
-/* The producer wrote new pixels: BK_canvas_damage_images redraws where it shows. */
+/* The producer wrote new pixels into the memory shown: BK_canvas_damage_images
+ * redraws where it shows. */
 void BK_imbuf_memory_changed(BKImBuf *ib);
 void BK_imbuf_free(BKImBuf *ib);
 int BK_imbuf_size(const BKImBuf *ib, int *r_w, int *r_h); /* returns the frame count */

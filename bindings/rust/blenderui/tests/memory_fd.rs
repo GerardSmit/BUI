@@ -19,9 +19,13 @@ use blenderui::{Image, MemoryState};
 const W: u32 = 256;
 const H: u32 = 128;
 
+/// Times a view rendered; read inside `Application::run`, which one test holds at a time.
+static RENDERS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 struct Shows(Arc<Image>);
 impl Render for Shows {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        RENDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         div().child(img().id("frame").image(self.0.clone()).w(px(W as f32)).h(px(H as f32)))
     }
 }
@@ -249,5 +253,68 @@ fn a_gpu_window_draws_vulkan_memory_in_place() {
         eprintln!("skip: no GPU here has both Vulkan export and OpenGL import; nothing was imported");
     } else {
         eprintln!("imported and drawn from: {}", drawn.join(", "));
+    }
+}
+
+#[test]
+fn one_image_cycles_through_vulkan_memories_by_repaint_alone() {
+    // SAFETY: loads the system's Vulkan loader, nothing else.
+    let Ok(entry) = (unsafe { ash::Entry::load() }) else {
+        eprintln!("skip: no Vulkan loader");
+        return;
+    };
+    let mut drawn = Vec::new();
+    for pd in 0..8 {
+        let (Some(first), Some(second)) = (Exported::new(&entry, pd), Exported::new(&entry, pd)) else { continue };
+        first.clear([0xff, 0x00, 0x00, 0xff]);
+        second.clear([0x00, 0x00, 0xff, 0xff]);
+        assert!(Image::from_memory_fds(Vec::new(), W, H, first.device_uuid).is_none(), "no memory, no image");
+        let image = Arc::new(Image::from_memory_fds(
+            vec![(first.export(), first.allocation_size, true), (second.export(), second.allocation_size, true)],
+            W, H, first.device_uuid).unwrap());
+        show(&image, true, |cx, win| {
+            if !win.update(cx, |_, w, _| w.is_gpu()).unwrap() || image.memory_state() == MemoryState::Unsupported {
+                eprintln!("skip {}: no OpenGL here that imports its memory", first.name);
+                return;
+            }
+            assert_eq!(shown(cx, &win), [0xff0000; 2], "{}: the first memory shows first", first.name);
+            let renders = RENDERS.load(std::sync::atomic::Ordering::Relaxed);
+            let made = blenderui::image_stats().textures;
+            assert_eq!(cx.draw_damage(win.id), Vec::<[i32; 4]>::new());
+            let b = cx.element_bounds(win.id, "frame").unwrap();
+            let scale = win.update(cx, |_, w, _| w.scale_factor()).unwrap();
+            let (x0, y0) = ((b.origin.x * scale).floor() as i32, (b.origin.y * scale).floor() as i32);
+            let (x1, y1) = (((b.origin.x + b.size.width) * scale).ceil() as i32,
+                            ((b.origin.y + b.size.height) * scale).ceil() as i32);
+            for (index, want) in [(1, 0x0000ff), (0, 0xff0000), (1, 0x0000ff)] {
+                assert!(image.show_memory(index));
+                win.update(cx, |_, w, _| {
+                    w.repaint();
+                    assert!(!w.needs_render(), "showing another memory is not a render");
+                });
+                assert_eq!(cx.draw_damage(win.id), vec![[x0, y0, x1 - x0, y1 - y0]], "exactly the image is redrawn");
+                assert_eq!(shown(cx, &win), [want; 2], "{}: memory {index} shows", first.name);
+            }
+            // a memory written again while it shows
+            second.clear([0x00, 0xcc, 0x44, 0xff]);
+            image.memory_changed();
+            win.update(cx, |_, w, _| w.repaint());
+            assert_eq!(cx.draw_damage(win.id), vec![[x0, y0, x1 - x0, y1 - y0]]);
+            assert_eq!(shown(cx, &win), [0x00cc44; 2]);
+
+            assert!(!image.show_memory(2), "it has two");
+            win.update(cx, |_, w, _| w.repaint());
+            assert_eq!(cx.draw_damage(win.id), Vec::<[i32; 4]>::new(), "nothing changed");
+            assert_eq!(RENDERS.load(std::sync::atomic::Ordering::Relaxed), renders, "the view never rendered again");
+            assert_eq!(blenderui::image_stats().textures, made + 1, "the second memory was imported once");
+            assert_eq!(image.memory_state(), MemoryState::Ready);
+            drawn.push(first.name.clone());
+        });
+        drop(image);
+    }
+    if drawn.is_empty() {
+        eprintln!("skip: no GPU here has both Vulkan export and OpenGL import; nothing was imported");
+    } else {
+        eprintln!("cycled two memories on: {}", drawn.join(", "));
     }
 }

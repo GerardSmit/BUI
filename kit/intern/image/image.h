@@ -36,14 +36,17 @@
  * format boundary, before any allocation). */
 #define BK_IMB_MAX_SIDE 16384
 #define BK_IMB_MAX_PIXELS ((size_t)1 << 28) /* frames * w * h: 1 GiB of pixels */
+#define BK_IMB_MAX_MEMORIES 16 /* imported GPU memories of one image (a swapchain's worth) */
 
 struct BKImBuf {
   int x, y;       /* size in pixels (ImBuf::x, ::y) */
   int frames;     /* >= 1 */
   int ftype;      /* BK_IMAGE_* it was decoded from (BK_IMAGE_VIDEO: a movie frame) */
   int format;     /* BUI_PIXMAP_*: ARGB, NV12 (one frame; `rect` holds its planes) or
-                   * MEMORY_FD (`rect` is its BuiPixmapMemory: no pixels here) */
-  uint64_t stream; /* frames of one playing movie share it (one GPU texture); 0 else */
+                   * MEMORY_FD (`rect` is the BuiPixmapMemory shown: no pixels here) */
+  int memories;   /* MEMORY_FD: how many it holds (after the header, then their streams) */
+  uint64_t stream; /* frames of one playing movie share it (one GPU texture), as do
+                    * the frames written to one imported memory; 0 else */
   int src_x, src_y; /* intrinsic size of the source (after EXIF orientation) */
   float crop[4];    /* the part to draw (x, y, w, h in these pixels): the visible
                      * region of a fitted decode, sub-pixel exact; else all */

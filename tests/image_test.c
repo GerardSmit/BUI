@@ -534,8 +534,31 @@ static void test_memory_fd_unsupported(void)
   BK_imbuf_memory_changed(ib);
   CHECK(BK_canvas_damage_images(canvas) == 1);
 
+  /* one image over two memories: which one shows changes, the image does not */
+  int a[2], b[2];
+  CHECK(pipe(a) == 0 && pipe(b) == 0);
+  CHECK(!BK_imbuf_from_memory_fds(NULL, 0, 16, 16, uuid));
+  const BKImBufMemoryFd bad[2] = {{a[0], 1, 16 * 16 * 4}, {b[0], 1, 8}}; /* the second is too small */
+  CHECK(!BK_imbuf_from_memory_fds(bad, 2, 16, 16, uuid));
+  CHECK(close(a[0]) != 0 && close(b[0]) != 0); /* both were closed */
+  const BKImBufMemoryFd two[2] = {{a[1], 1, 16 * 16 * 4}, {b[1], 0, 16 * 16 * 4}};
+  BKImBuf *cycle = BK_imbuf_from_memory_fds(two, 2, 16, 16, uuid);
+  CHECK(cycle && BK_imbuf_memory_state(cycle) == 0);
+  show_imbuf(canvas, cycle, 16, 16);
+  BK_render(ctx, r, 64, 64, 1);
+  CHECK(BK_imbuf_memory_state(cycle) == -1);
+  CHECK(BK_canvas_damage_images(canvas) == 0);
+  CHECK(BK_imbuf_show_memory(cycle, 1));
+  CHECK(BK_canvas_damage_images(canvas) == 1); /* the same item, new pixels */
+  CHECK(!BK_imbuf_show_memory(cycle, 2) && !BK_imbuf_show_memory(cycle, -1));
+  CHECK(BK_canvas_damage_images(canvas) == 0);
+  BK_canvas_truncate(canvas, 0);
+  BK_imbuf_free(cycle);
+  CHECK(close(a[1]) != 0 && close(b[1]) != 0); /* freed with the image */
+
   uint8_t zero[16] = {0};
   BKImBuf *still = BK_imbuf_from_rgba(zero, 2, 2, 0);
+  CHECK(!BK_imbuf_show_memory(still, 0));
   CHECK(BK_imbuf_memory_state(still) == -1); /* not an image in GPU memory */
   BK_imbuf_free(still);
 

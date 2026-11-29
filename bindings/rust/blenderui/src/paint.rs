@@ -98,17 +98,43 @@ impl Image {
     #[must_use]
     pub fn from_memory_fd(fd: std::os::fd::OwnedFd, allocation_size: u64, dedicated: bool, width: u32, height: u32,
                           device_uuid: [u8; 16]) -> Option<Self> {
-        use std::os::fd::IntoRawFd;
-        let (w, h) = (i32::try_from(width).ok()?, i32::try_from(height).ok()?);
-        // SAFETY: the kit takes the fd (closing it on failure and with the
-        // image) and copies the UUID.
-        Self::wrap(unsafe {
-            sys::BK_imbuf_from_memory_fd(fd.into_raw_fd(), allocation_size, i32::from(dedicated), w, h,
-                                         device_uuid.as_ptr())
-        })
+        Self::from_memory_fds(vec![(fd, allocation_size, dedicated)], width, height, device_uuid)
     }
 
-    /// Whether the window that drew this image last shows it:
+    /// One image over several such memories (`(fd, allocation_size,
+    /// dedicated)` each, same size and device): the frames a renderer cycles
+    /// through. The element keeps this one image while
+    /// [`Image::show_memory`] picks which memory it draws, so a new frame is a
+    /// [`crate::Window::repaint`], never a render of the view. Each memory is
+    /// imported once, at its first draw. Shows the first. `None` for no
+    /// memory, more than 16, or a size an allocation can't hold.
+    #[cfg(unix)]
+    #[must_use]
+    pub fn from_memory_fds(memories: Vec<(std::os::fd::OwnedFd, u64, bool)>, width: u32, height: u32,
+                           device_uuid: [u8; 16]) -> Option<Self> {
+        use std::os::fd::IntoRawFd;
+        let (w, h) = (i32::try_from(width).ok()?, i32::try_from(height).ok()?);
+        let count = i32::try_from(memories.len()).ok()?;
+        let memories: Vec<sys::BKImBufMemoryFd> = memories.into_iter()
+            .map(|(fd, allocation_size, dedicated)| sys::BKImBufMemoryFd {
+                fd: fd.into_raw_fd(), dedicated: i32::from(dedicated), allocation_size })
+            .collect();
+        // SAFETY: the kit takes every fd (closing them on failure and with
+        // the image) and copies the list and the UUID.
+        Self::wrap(unsafe { sys::BK_imbuf_from_memory_fds(memories.as_ptr(), count, w, h, device_uuid.as_ptr()) })
+    }
+
+    /// Draw memory `index` of [`Image::from_memory_fds`] from now on (UI
+    /// thread), once its frame is written: the next
+    /// [`crate::Window::repaint`] redraws where the image shows. `false`,
+    /// nothing changed, for an index the image doesn't have.
+    pub fn show_memory(&self, index: usize) -> bool {
+        // SAFETY: a live image; the kit checks the index.
+        i32::try_from(index).is_ok_and(|i| unsafe { sys::BK_imbuf_show_memory(self.ib.as_ptr(), i) != 0 })
+    }
+
+    /// Whether the windows that drew this image's memories last show them
+    /// (`Unsupported` once one can't, `Ready` once one is imported):
     /// [`MemoryState::Unsupported`] also for an image that isn't in GPU memory.
     #[must_use]
     pub fn memory_state(&self) -> MemoryState {
@@ -120,7 +146,7 @@ impl Image {
         }
     }
 
-    /// The exporter finished writing new pixels into the memory (UI thread):
+    /// The exporter finished writing new pixels into the memory shown (UI thread):
     /// the next [`crate::Window::repaint`] redraws where the image shows.
     pub fn memory_changed(&self) {
         // SAFETY: a live image; only its key changes.

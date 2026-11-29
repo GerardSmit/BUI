@@ -16,7 +16,9 @@ All notable changes to **blenderui** (BUI). The format follows
   image whose memory was exported as an opaque fd: the OpenGL renderer imports it once (`GL_EXT_memory_object_fd`)
   and samples it where it is, so a frame costs no copy. `memory_state` says whether the window can
   (`Unsupported` on the software raster, without the extension, or on another GPU), `memory_changed` that the
-  producer wrote a new frame.
+  producer wrote a new frame. `Image::from_memory_fds` / `BK_imbuf_from_memory_fds` put the several memories a
+  producer cycles through behind one image, and `show_memory` / `BK_imbuf_show_memory` picks the one drawn, so
+  each frame is a repaint.
 - **Images rewritten in place** for live frames (a game view): `Image::write_rgba` (Rust) and
   `BK_imbuf_write_rgba` (C) replace a shown image's pixels, and the GPU renderers update its one texture in place
   (the video-stream path) instead of placing every frame anew; `BKImageStats.textures` / `texture_updates` count

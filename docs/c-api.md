@@ -145,7 +145,11 @@ at its first draw (`GL_EXT_memory_object_fd`) and samples it in place.
 extension, another device than `GL_DEVICE_UUID_EXT`: fall back to
 `BK_imbuf_write_rgba`), 0 before the first draw, 1 once imported. Nothing
 synchronizes the two renderers: the producer finishes a frame, then calls
-`BK_imbuf_memory_changed` and `BK_canvas_damage_images`.
+`BK_imbuf_memory_changed` and `BK_canvas_damage_images`. A producer that
+cycles through several images gives them all to one
+`BK_imbuf_from_memory_fds(memories, count, w, h, device_uuid)` and picks the
+one drawn with `BK_imbuf_show_memory(ib, index)`: the image stays the same,
+so what shows it is not rebuilt.
 
 ## Video
 
