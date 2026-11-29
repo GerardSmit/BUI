@@ -359,3 +359,40 @@ fn canvas_image_and_video_sources() {
         assert_eq!(pixel(&img, s, s), 0x0000ff, "the image's pixel shows");
     });
 }
+
+struct ReadsItsOwnWidth {
+    width: f32,
+    seen: Vec<f32>,
+}
+
+impl Render for ReadsItsOwnWidth {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let measured = window.bounds_of("panel").map(|b| b.size.width).unwrap_or(0.0);
+        self.seen.push(measured);
+        div()
+            .child(div().id("panel").w(px(self.width)).h(px(20.0)).bg(rgb(0x202020)).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.width = 160.0;
+                cx.notify();
+            })))
+            .child(div().id("readout").w(px(measured)).h(px(10.0)).bg(rgb(0xff0000)))
+    }
+}
+
+#[test]
+fn bounds_of_is_current_after_an_element_resizes() {
+    Application::headless().run(|cx| {
+        let win = open(cx, 300.0, 100.0, ReadsItsOwnWidth { width: 80.0, seen: Vec::new() });
+        let id = win.id;
+        cx.draw(id);
+        assert_eq!(win.root().read(cx).seen.last(), Some(&80.0));
+        let panel = cx.element_bounds(id, "panel").unwrap();
+        cx.simulate_click(id, panel.origin.x + 5.0, panel.origin.y + 5.0);
+        let img = cx.draw(id);
+        assert_eq!(win.root().read(cx).seen.last(), Some(&160.0));
+        let readout = cx.element_bounds(id, "readout").unwrap();
+        assert_eq!(readout.size.width, 160.0);
+        let s = img.0 as f32 / 300.0;
+        let (x, y) = (readout.origin.x + 150.0, readout.origin.y + 5.0);
+        assert_eq!(pixel(&img, (x * s) as usize, (y * s) as usize), 0xff0000, "the painted frame shows the current width");
+    });
+}

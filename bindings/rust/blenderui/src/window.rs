@@ -7,7 +7,7 @@
 //! ```
 
 use std::any::{Any, TypeId};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::ffi::{c_char, c_double, c_int, c_void, CStr, CString};
 use std::marker::PhantomData;
@@ -627,7 +627,13 @@ impl App {
                 }
                 Some(_) => {}
                 None => {
-                    self.with_window(id, |w, app| w.rebuild(app));
+                    for _ in 0..4 {
+                        self.with_window(id, |w, app| w.rebuild(app));
+                        let Some(w) = self.windows[id].as_deref() else { break };
+                        if !w.dirty || w.bounds_chain == 0 {
+                            break;
+                        }
+                    }
                 }
             }
         }
@@ -931,6 +937,8 @@ pub struct Window {
     scale: f32,
     view: Option<ViewFn>,
     frame: Option<Frame>,
+    bounds_read: RefCell<Vec<(Key, Option<Bounds<f32>>)>>,
+    bounds_chain: u8,
     /// Styles, text widths, images, the author sheet and the taffy tree:
     /// kept across frames.
     caches: LayoutCaches,
@@ -1008,6 +1016,8 @@ impl Window {
                 pointer: (-1.0, -1.0),
                 pressed: Vec::new(),
                 press_button: MouseButton::Left,
+                bounds_read: RefCell::default(),
+                bounds_chain: 0,
             };
             if headless {
                 win.scale = sys::BK_scale().max(1.0);
@@ -1192,8 +1202,15 @@ impl Window {
     /// placed); inside an event listener the frame is lent out, so a view
     /// keeps what it read while rendering.
     pub fn bounds_of(&self, id: &str) -> Option<Bounds<f32>> {
-        let f = self.frame.as_ref()?;
-        f.by_key().get(&id_key(id)).map(|&i| f.nodes[i].bounds)
+        let key = id_key(id);
+        let bounds = self.frame.as_ref().and_then(|f| f.by_key().get(&key).map(|&i| f.nodes[i].bounds));
+        self.bounds_read.borrow_mut().push((key, bounds));
+        bounds
+    }
+
+    fn read_bounds_moved(&self, frame: &Frame) -> bool {
+        let by_key = frame.by_key();
+        self.bounds_read.borrow().iter().any(|(key, read)| by_key.get(key).map(|&i| frame.nodes[i].bounds) != *read)
     }
 
     /// Put `text` on the clipboard.
@@ -1219,6 +1236,7 @@ impl Window {
         // the view is moved out while it renders (it gets `&mut Window`)
         let Some(view) = self.view.take() else { return };
         self.dirty = false;
+        self.bounds_read.borrow_mut().clear();
         let root = {
             let _s = span(Phase::Render);
             crate::hooks::begin(self.id);
@@ -1241,6 +1259,15 @@ impl Window {
         let animating = self.caches.anim.end();
         // `@container`: sizes changed under a query: render once more
         let container_changed = self.caches.after_layout(&frame);
+        let bounds_moved = self.read_bounds_moved(&frame);
+        if bounds_moved && self.bounds_chain < 3 {
+            self.bounds_chain += 1;
+            self.frame = Some(frame);
+            crate::hooks::end();
+            self.dirty = true;
+            return;
+        }
+        self.bounds_chain = 0;
         let p = &mut self.painter;
         p.reset();
         {
