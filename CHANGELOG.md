@@ -7,6 +7,16 @@ All notable changes to **blenderui** (BUI). The format follows
 ## [Unreleased]
 
 ### Added
+- **Repaint without rebuild.** `Window::repaint` (Rust) draws a window again from its last layout and paint
+  commands, without rendering the view: only the boxes of images whose pixels changed in place are redrawn and
+  presented (`BK_canvas_damage_images` in C). `App::draw_damage` renders a headless window the way a native one
+  presents and returns the rectangles redrawn, and a headless window with `WindowOptions::gpu` draws offscreen on
+  the GPU.
+- **Images in imported GPU memory.** `Image::from_memory_fd` (Rust) / `BK_imbuf_from_memory_fd` (C) show a Vulkan
+  image whose memory was exported as an opaque fd: the OpenGL renderer imports it once (`GL_EXT_memory_object_fd`)
+  and samples it where it is, so a frame costs no copy. `memory_state` says whether the window can
+  (`Unsupported` on the software raster, without the extension, or on another GPU), `memory_changed` that the
+  producer wrote a new frame.
 - **Images rewritten in place** for live frames (a game view): `Image::write_rgba` (Rust) and
   `BK_imbuf_write_rgba` (C) replace a shown image's pixels, and the GPU renderers update its one texture in place
   (the video-stream path) instead of placing every frame anew; `BKImageStats.textures` / `texture_updates` count

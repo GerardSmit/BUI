@@ -460,6 +460,94 @@ static void test_write_rgba(void)
   BUI_raster_free(r);
 }
 
+/* A live view repainted from its display list: only its box is redrawn. */
+static void test_damage_images(void)
+{
+  enum { W = 512, H = 384, IW = 256, IH = 128 };
+  BKNode *canvas = BK_node_new("canvas");
+  BKContext *ctx = BK_context_new(canvas);
+  BuiRaster *r = BUI_raster_create(W, H);
+  unsigned char *rgba = (unsigned char *)malloc((size_t)IW * IH * 4);
+  fill_rgba(rgba, IW * IH, 255, 0, 0);
+  BKImBuf *ib = BK_imbuf_from_rgba(rgba, IW, IH, 0);
+  show_imbuf(canvas, ib, IW, IH);
+  BK_render(ctx, r, W, H, 1);
+  CHECK(BK_canvas_damage_images(canvas) == 0); /* nothing was written */
+  CHECK(BK_render(ctx, r, W, H, 0) == 0);
+
+  fill_rgba(rgba, IW * IH, 0, 0, 255);
+  CHECK(BK_imbuf_write_rgba(ib, rgba, IW, IH, 0));
+  CHECK(!BK_needs_render(ctx)); /* a write alone asks for nothing */
+  CHECK(BK_canvas_damage_images(canvas) == 1);
+  CHECK(BK_canvas_damage_images(canvas) == 0); /* once per write */
+  CHECK(BK_render(ctx, r, W, H, 0) == 1);
+  const int(*rects)[4] = NULL;
+  const int n = BUI_raster_damage(r, &rects);
+  CHECK(n > 0);
+  for (int i = 0; i < n; i++) { /* the image's box (which lies on the raster's damage tiles) */
+    CHECK(rects[i][0] >= 0 && rects[i][1] >= 0 && rects[i][0] + rects[i][2] <= IW &&
+          rects[i][1] + rects[i][3] <= IH);
+  }
+  const uint32_t *px = BUI_raster_pixels(r);
+  CHECK(near_rgb(px[(size_t)(IH / 2) * W + IW / 2], 0, 0, 255, 1));
+  CHECK(near_rgb(px[(size_t)(IH - 1) * W + IW - 1], 0, 0, 255, 1));
+
+  BK_canvas_truncate(canvas, 0);
+  BK_context_free(ctx);
+  BK_node_free(canvas);
+  BUI_raster_free(r);
+  BK_imbuf_free(ib);
+  free(rgba);
+}
+
+#ifndef _WIN32
+/* An image in exported GPU memory, where nothing can import it: the software
+ * raster draws nothing and says so. (Imported and drawn for real, from Vulkan:
+ * bindings/rust/blenderui/tests/memory_fd.rs.) */
+static void test_memory_fd_unsupported(void)
+{
+  const uint8_t uuid[16] = {1, 2, 3};
+  int fds[2];
+  CHECK(pipe(fds) == 0);
+  CHECK(!BK_imbuf_from_memory_fd(fds[0], 16 * 16 * 4 - 1, 1, 16, 16, uuid)); /* too small for 16 x 16 */
+  CHECK(close(fds[0]) != 0);                                                /* ... and it was closed */
+  CHECK(!BK_imbuf_from_memory_fd(-1, 1024, 1, 16, 16, uuid));
+  BKImBuf *ib = BK_imbuf_from_memory_fd(fds[1], 16 * 16 * 4, 1, 16, 16, uuid);
+  CHECK(ib != NULL);
+  int w = 0, h = 0;
+  CHECK(BK_imbuf_size(ib, &w, &h) == 1 && w == 16 && h == 16);
+  CHECK(BK_imbuf_memory_state(ib) == 0); /* not drawn yet */
+  unsigned char out[16 * 16 * 4];
+  CHECK(!BK_imbuf_pixels(ib, 0) && !BK_imbuf_rgba(ib, 0, out) && !BK_imbuf_texture(ib, 0));
+  CHECK(!BK_imbuf_write_rgba(ib, out, 16, 16, 0));
+
+  BKNode *canvas = BK_node_new("canvas");
+  BKContext *ctx = BK_context_new(canvas);
+  BuiRaster *r = BUI_raster_create(64, 64);
+  BK_render(ctx, r, 64, 64, 1);
+  const uint32_t background = BUI_raster_pixels(r)[8 * 64 + 8];
+  show_imbuf(canvas, ib, 16, 16);
+  BK_render(ctx, r, 64, 64, 1);
+  CHECK(BK_imbuf_memory_state(ib) == -1);
+  CHECK(BUI_raster_pixels(r)[8 * 64 + 8] == background); /* nothing drawn */
+  CHECK(BK_canvas_damage_images(canvas) == 0);
+  BK_imbuf_memory_changed(ib);
+  CHECK(BK_canvas_damage_images(canvas) == 1);
+
+  uint8_t zero[16] = {0};
+  BKImBuf *still = BK_imbuf_from_rgba(zero, 2, 2, 0);
+  CHECK(BK_imbuf_memory_state(still) == -1); /* not an image in GPU memory */
+  BK_imbuf_free(still);
+
+  BK_canvas_truncate(canvas, 0);
+  BK_context_free(ctx);
+  BK_node_free(canvas);
+  BUI_raster_free(r);
+  BK_imbuf_free(ib);
+  CHECK(close(fds[1]) != 0); /* freed with the image */
+}
+#endif
+
 static uint64_t box_hash(const uint32_t *px, int stride, int x0, int y0, int x1, int y1)
 {
   uint64_t h = 1469598103934665603ull;
@@ -746,6 +834,10 @@ int main(void)
   test_corrupt();
   test_animation_api();
   test_write_rgba();
+  test_damage_images();
+#ifndef _WIN32
+  test_memory_fd_unsupported();
+#endif
   CHECK(MEM_get_memory_blocks_in_use() == blocks0); /* decoders free everything */
   test_cache();
   test_playback();

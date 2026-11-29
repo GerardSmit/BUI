@@ -89,6 +89,12 @@ static const BKImBuf *ref_imbuf(const BKImageRef *ref)
                                           NULL;
 }
 
+uint64_t bk_image_ref_key(const BKImageRef *ref)
+{
+  const BKImBuf *ib = ref_imbuf(ref);
+  return ib ? ib->key : 0;
+}
+
 bool bk_image_ref_size(const BKImageRef *ref, int *r_w, int *r_h)
 {
   const BKImBuf *ib = ref_imbuf(ref);

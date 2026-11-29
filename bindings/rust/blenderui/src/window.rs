@@ -227,6 +227,7 @@ pub struct WindowOptions {
     pub window_min_size: Option<Size<Pixels>>,
     /// Draw this window on the GPU (Direct3D 11 / OpenGL 3.3) instead of the software
     /// raster; `None` follows [`Application::gpu`] / the `BUI_GPU` variable.
+    /// A headless window draws offscreen on the GPU with `Some(true)` only.
     pub gpu: Option<bool>,
     pub window_background: WindowBackgroundAppearance,
     pub kind: WindowKind,
@@ -476,6 +477,7 @@ impl App {
                 }
             }
         }
+        w.offscreen_gpu = w.native.is_none() && options.gpu == Some(true);
         let entity = build(&mut w, self);
         let view = entity;
         w.view = Some(Box::new(move |window: &mut Window, cx: &mut App| {
@@ -651,9 +653,7 @@ impl App {
         let (pw, ph) = w.phys;
         // SAFETY: the raster is sized to the window; pixels are copied out.
         let px = unsafe {
-            if w.raster.is_null() {
-                w.raster = sys::BUI_raster_create(pw, ph);
-            }
+            w.ensure_raster();
             let _s = span(Phase::Widgets);
             sys::BK_render(w.ctx, w.raster, pw, ph, 1);
             // decodes this frame asked for: wait, then draw what arrived
@@ -674,6 +674,36 @@ impl App {
         };
         self.flush(); // configure events from the render
         (pw as usize, ph as usize, px)
+    }
+
+    /// Render only what changed since the window was last drawn, the way a
+    /// native window presents a frame, and return the rectangles redrawn
+    /// (`[x, y, width, height]` in device pixels; none: nothing changed, the
+    /// whole window: its first draw). [`App::draw`] reads the pixels.
+    pub fn draw_damage(&mut self, id: WindowId) -> Vec<[i32; 4]> {
+        self.flush();
+        let Some(w) = self.windows.get_mut(id.0).and_then(|w| w.as_deref_mut()) else {
+            return Vec::new();
+        };
+        let (pw, ph) = w.phys;
+        // SAFETY: the raster is sized to the window; its damage rects are
+        // copied out before it renders again.
+        let rects = unsafe {
+            let first = w.raster.is_null();
+            w.ensure_raster();
+            if first {
+                sys::BK_render(w.ctx, w.raster, pw, ph, 1);
+                vec![[0, 0, pw, ph]]
+            } else if sys::BK_render(w.ctx, w.raster, pw, ph, 0) == 0 {
+                Vec::new()
+            } else {
+                let mut rects = std::ptr::null();
+                let n = sys::BUI_raster_damage(w.raster, &raw mut rects);
+                if n > 0 { std::slice::from_raw_parts(rects, n as usize).to_vec() } else { Vec::new() }
+            }
+        };
+        self.flush(); // configure events from the render
+        rects
     }
 
     /// Move every window's CSS animation clock forward by `d`. Headless
@@ -895,6 +925,8 @@ pub struct Window {
     opaque: bool,
     native: Option<*mut sys::BKWindow>,
     raster: *mut sys::BuiRaster,
+    /// A headless window draws offscreen on the GPU (`WindowOptions::gpu`).
+    offscreen_gpu: bool,
     phys: (i32, i32),
     scale: f32,
     view: Option<ViewFn>,
@@ -955,6 +987,7 @@ impl Window {
                 opaque: false,
                 native: None,
                 raster: std::ptr::null_mut(),
+                offscreen_gpu: false,
                 phys: (w.round() as i32, h.round() as i32),
                 scale: 1.0,
                 view: None,
@@ -1011,6 +1044,24 @@ impl Window {
         }
     }
 
+    /// The raster a headless window renders into, made at its first draw.
+    ///
+    /// # Safety
+    /// `self.phys` is the size every render into it passes.
+    unsafe fn ensure_raster(&mut self) {
+        if self.raster.is_null() {
+            // SAFETY: a new raster of the window's size; a NULL window handle
+            // renders offscreen, and `wait` has the device ready (or refused,
+            // then the CPU draws) before the first frame.
+            unsafe {
+                self.raster = sys::BUI_raster_create(self.phys.0, self.phys.1);
+                if self.offscreen_gpu {
+                    sys::BUI_raster_gpu_attach(self.raster, std::ptr::null_mut(), 1);
+                }
+            }
+        }
+    }
+
     /// Window id.
     pub fn window_handle(&self) -> WindowId {
         WindowId(self.id)
@@ -1051,6 +1102,22 @@ impl Window {
         self.dirty = true;
     }
 
+    /// Draw again at the next frame from the last layout and paint commands,
+    /// without rendering the view: for images whose pixels changed in place
+    /// ([`crate::Image::write_rgba`], [`crate::Image::memory_changed`]), a
+    /// game view or a camera at its own frame rate. Only the boxes of the
+    /// images that changed are redrawn and presented. A window that renders
+    /// anyway (it is dirty, or has not rendered yet) renders in full, as after
+    /// [`Window::refresh`]. An image shown inside a filtered or transformed
+    /// layer is part of that layer's pixels: it needs `refresh`.
+    pub fn repaint(&mut self) {
+        if !self.dirty {
+            // SAFETY: the window's own canvas node, which holds the last
+            // display list; the kit asks the native window for a frame.
+            unsafe { sys::BK_canvas_damage_images(self.canvas) };
+        }
+    }
+
     /// Content size in logical pixels.
     pub fn viewport_size(&self) -> Size<Pixels> {
         size(px(self.phys.0 as f32 / self.scale), px(self.phys.1 as f32 / self.scale))
@@ -1068,8 +1135,12 @@ impl Window {
     /// Whether frames are drawn on the GPU right now (it turns on a few
     /// frames after start, once the device is ready).
     pub fn is_gpu(&self) -> bool {
-        // SAFETY: `native` is a live kit window owned by this Window.
-        self.native.map(|n| unsafe { sys::BK_window_gpu(n) } != 0).unwrap_or(false)
+        // SAFETY: `native` is a live kit window owned by this Window, as is
+        // a headless window's raster.
+        match self.native {
+            Some(n) => unsafe { sys::BK_window_gpu(n) != 0 },
+            None => !self.raster.is_null() && unsafe { sys::BUI_raster_is_gpu(self.raster) != 0 },
+        }
     }
 
     pub fn set_window_title(&mut self, title: &str) {

@@ -1310,7 +1310,9 @@ int bui_gpu_max_texture(BuiGpu *g)
 int bui_gpu_image_tex(BuiGpu *g, uint64_t key, uint64_t base, int stream, int format,
                       const uint32_t *px, int stride, int w, int h)
 {
-  if (w <= 0 || h <= 0 || w > bui_gpu_max_texture(g) || h > bui_gpu_max_texture(g)) {
+  if (w <= 0 || h <= 0 || w > bui_gpu_max_texture(g) || h > bui_gpu_max_texture(g) ||
+      format == BUI_PIXMAP_MEMORY_FD) /* an fd: nothing Direct3D imports */
+  {
     return 0;
   }
   int free_slot = -1, lru = -1;

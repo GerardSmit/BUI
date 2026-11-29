@@ -10,6 +10,12 @@
 #  include <intrin.h> /* _InterlockedIncrement64 */
 #endif
 #include <string.h>
+#ifdef _WIN32
+#  include <io.h>
+#  define close _close
+#else
+#  include <unistd.h>
+#endif
 
 #include "MEM_guardedalloc.h"
 
@@ -124,10 +130,19 @@ static BKImBuf *imb_alloc_like(const BKImBuf *ib, int w, int h)
   return out;
 }
 
+static BuiPixmapMemory *imb_memory(const BKImBuf *ib)
+{
+  return ib && ib->format == BUI_PIXMAP_MEMORY_FD ? (BuiPixmapMemory *)ib->rect : NULL;
+}
+
 void BK_imbuf_free(BKImBuf *ib)
 {
+  if (imb_memory(ib)) {
+    close(imb_memory(ib)->fd); /* what the GPU imported is its own duplicate */
+  }
   if (ib && ib->stream && ib->ftype != BK_IMAGE_VIDEO) {
-    BUI_image_forget(ib->stream); /* rewritten in place (BK_imbuf_write_rgba): its texture */
+    /* rewritten in place (BK_imbuf_write_rgba, imported memory): its texture */
+    BUI_image_forget(ib->stream);
   }
   else if (ib && !ib->stream && (ib->x > BUI_IMAGE_ATLAS_MAX || ib->y > BUI_IMAGE_ATLAS_MAX)) {
     BUI_image_forget(ib->key); /* its own GPU texture goes with it (a stream's, with its movie) */
@@ -467,6 +482,9 @@ int BK_imbuf_loops(const BKImBuf *ib)
 
 bool imb_rgba_rows(const BKImBuf *ib, int frame, int y0, int rows, uint8_t *dst)
 {
+  if (imb_memory(ib)) {
+    return false; /* the pixels are the GPU's */
+  }
   if (ib->format == BUI_PIXMAP_ARGB) {
     imb_unpremultiply(dst, imb_frame(ib, frame) + (size_t)y0 * ib->x, ib->x * rows);
     return true;
@@ -523,6 +541,55 @@ int BK_imbuf_write_rgba(BKImBuf *ib, const unsigned char *rgba, int w, int h, in
   }
   imb_write_rgba(ib, rgba, stride > 0 ? stride : w * 4);
   return 1;
+}
+
+BKImBuf *BK_imbuf_from_memory_fd(int fd, uint64_t allocation_size, int dedicated, int w, int h,
+                                 const uint8_t device_uuid[16])
+{
+  const size_t head = (sizeof(BKImBuf) + 15) & ~(size_t)15;
+  const size_t size = head + sizeof(BuiPixmapMemory);
+  BKImBuf *ib = NULL;
+  if (fd >= 0 && device_uuid && w > 0 && h > 0 && w <= BK_IMB_MAX_SIDE && h <= BK_IMB_MAX_SIDE &&
+      allocation_size >= (uint64_t)w * (uint64_t)h * 4)
+  {
+    ib = (BKImBuf *)MEM_callocN(size, "BKImBuf memory");
+  }
+  if (!ib) {
+    if (fd >= 0) {
+      close(fd);
+    }
+    return NULL;
+  }
+  ib->x = ib->src_x = w;
+  ib->y = ib->src_y = h;
+  ib->frames = 1;
+  ib->format = BUI_PIXMAP_MEMORY_FD;
+  ib->key = imb_new_key();
+  ib->stream = imb_new_key(); /* one GPU texture: the import */
+  ib->size = size;
+  ib->rect = (uint32_t *)((char *)ib + head);
+  ib->crop[2] = (float)w;
+  ib->crop[3] = (float)h;
+  BuiPixmapMemory *m = imb_memory(ib);
+  m->fd = fd;
+  m->dedicated = dedicated != 0;
+  m->allocation_size = allocation_size;
+  memcpy(m->device_uuid, device_uuid, sizeof(m->device_uuid));
+  m->state = BUI_MEMORY_PENDING;
+  return ib;
+}
+
+int BK_imbuf_memory_state(const BKImBuf *ib)
+{
+  const BuiPixmapMemory *m = imb_memory(ib);
+  return m ? m->state : BUI_MEMORY_UNSUPPORTED;
+}
+
+void BK_imbuf_memory_changed(BKImBuf *ib)
+{
+  if (imb_memory(ib)) {
+    imb_rekey(ib);
+  }
 }
 
 BKImBuf *BK_imbuf_from_argb(const uint32_t *argb, int w, int h)

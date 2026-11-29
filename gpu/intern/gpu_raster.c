@@ -1366,7 +1366,12 @@ static void gpu_image_big(BuiRaster *r, float x, float y, float w, float h, cons
     return;
   }
   const int tiled = img->w > core + 2 || img->h > core + 2;
+  /* imported memory: whether this device shows it is known once it is drawn */
+  BuiPixmapMemory *memory = img->format == BUI_PIXMAP_MEMORY_FD ? (BuiPixmapMemory *)img->px : NULL;
   if (tiled && img->format != BUI_PIXMAP_ARGB) {
+    if (memory) {
+      memory->state = BUI_MEMORY_UNSUPPORTED;
+    }
     return; /* video frames are decoded within the device's limit */
   }
   const int nx = tiled ? (img->w + core - 1) / core : 1, ny = tiled ? (img->h + core - 1) / core : 1;
@@ -1390,6 +1395,9 @@ static void gpu_image_big(BuiRaster *r, float x, float y, float w, float h, cons
                               bui_gpu_image_tex(r->gpu, key, img->stream ? img->stream : key,
                                                 img->stream != 0, img->format, img->px, img->w,
                                                 img->w, img->h);
+      if (memory) {
+        memory->state = tex ? BUI_MEMORY_READY : BUI_MEMORY_UNSUPPORTED;
+      }
       if (!tex) {
         continue;
       }
@@ -1410,7 +1418,7 @@ static void gpu_image_big(BuiRaster *r, float x, float y, float w, float h, cons
         v4(in->uv, sx - (float)tx0, sy - (float)ty0, sw, sh);
         in->p[1] = alpha;
         in->p[2] = (flags & BUI_IMAGE_NEAREST) ? 1.0f : 0.0f;
-        in->p[3] = (float)img->format; /* > 0: NV12 (luma + chroma textures) */
+        in->p[3] = memory ? 0.0f : (float)img->format; /* > 0: NV12 (luma + chroma textures) */
       }
     }
   }
@@ -1569,6 +1577,15 @@ SHAPE_INLINE void image_keep(BuiRaster *r,
     }
   }
   alpha = clampf(alpha, 0.0f, 1.0f);
+  if (img->format == BUI_PIXMAP_MEMORY_FD) {
+    if (r->gpu) {
+      gpu_image_big(r, x, y, w, h, img, sx, sy, sw, sh, alpha, flags, x0, y0, x1, y1);
+    }
+    else if (!BUI_raster_gpu_pending(r)) { /* the pixels never reach the CPU */
+      ((BuiPixmapMemory *)img->px)->state = BUI_MEMORY_UNSUPPORTED;
+    }
+    return;
+  }
   if (img->format != BUI_PIXMAP_ARGB) {
     if ((img->w | img->h) & 1) {
       return; /* NV12 is even-sized */

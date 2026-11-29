@@ -29,6 +29,8 @@
 #  include <stdio.h>
 #  include <stdlib.h>
 #  include <string.h>
+#  include <fcntl.h>
+#  include <unistd.h>
 
 #  include "GPU_raster.h"
 #  include "gpu_d3d11.h"
@@ -51,6 +53,7 @@ typedef unsigned char GLboolean;
 typedef char GLchar;
 typedef ptrdiff_t GLsizeiptr;
 typedef ptrdiff_t GLintptr;
+typedef uint64_t GLuint64;
 
 #  define GL_NO_ERROR 0
 #  define GL_FALSE 0
@@ -110,10 +113,22 @@ typedef ptrdiff_t GLintptr;
 #  define GL_FRAMEBUFFER 0x8D40
 #  define GL_FRAMEBUFFER_SRGB 0x8DB9
 #  define GL_CONTEXT_LOST 0x0507
+#  define GL_ONE 1
+#  define GL_EXTENSIONS 0x1F03
+#  define GL_NUM_EXTENSIONS 0x821D
+#  define GL_TEXTURE_SWIZZLE_A 0x8E45
+/* GL_EXT_memory_object, GL_EXT_memory_object_fd */
+#  define GL_TEXTURE_TILING_EXT 0x9580
+#  define GL_DEDICATED_MEMORY_OBJECT_EXT 0x9581
+#  define GL_OPTIMAL_TILING_EXT 0x9584
+#  define GL_HANDLE_TYPE_OPAQUE_FD_EXT 0x9586
+#  define GL_NUM_DEVICE_UUIDS_EXT 0x9596
+#  define GL_DEVICE_UUID_EXT 0x9597
 
 /* GL entry points: return type, name, parameters */
 #  define GL_FUNCS(F) \
     F(const GLubyte *, glGetString, (GLenum)) \
+    F(const GLubyte *, glGetStringi, (GLenum, GLuint)) \
     F(GLenum, glGetError, (void)) \
     F(void, glGetIntegerv, (GLenum, GLint *)) \
     F(void, glEnable, (GLenum)) \
@@ -172,9 +187,20 @@ typedef ptrdiff_t GLintptr;
     F(void, glDrawElements, (GLenum, GLsizei, GLenum, const void *)) \
     F(void, glScissor, (GLint, GLint, GLsizei, GLsizei))
 
+/* GL_EXT_memory_object + GL_EXT_memory_object_fd: resolved only where the
+ * context has both (images in memory another API exported) */
+#  define GL_MEMORY_FUNCS(F) \
+    F(void, glGetUnsignedBytei_vEXT, (GLenum, GLuint, GLubyte *)) \
+    F(void, glCreateMemoryObjectsEXT, (GLsizei, GLuint *)) \
+    F(void, glDeleteMemoryObjectsEXT, (GLsizei, const GLuint *)) \
+    F(void, glMemoryObjectParameterivEXT, (GLuint, GLenum, const GLint *)) \
+    F(void, glImportMemoryFdEXT, (GLuint, GLuint64, GLenum, GLint)) \
+    F(void, glTexStorageMem2DEXT, (GLenum, GLsizei, GLenum, GLsizei, GLsizei, GLuint, GLuint64))
+
 #  define GLF_DECL(ret, name, args) ret(*name) args;
 typedef struct GLFuncs {
   GL_FUNCS(GLF_DECL)
+  GL_MEMORY_FUNCS(GLF_DECL)
 } GLFuncs;
 #  undef GLF_DECL
 
@@ -898,6 +924,7 @@ typedef struct BigTex {
   int stream; /* `base` is a stream: its frames update the textures in place */
   unsigned used;
   GLuint tex, uv_tex;
+  GLuint memory; /* BUI_PIXMAP_MEMORY_FD: the imported memory object `tex` is storage of */
 } BigTex;
 
 /* A registry texture (BUI_texture_*) in this context, by registry slot. */
@@ -958,6 +985,7 @@ struct BuiGpu {
   size_t big_bytes;
   unsigned frame, forget_seen;
   int big_max; /* the largest big-image texture side (max_tex, or less for tests) */
+  int memory_fd; /* GL_EXT_memory_object_fd: BUI_PIXMAP_MEMORY_FD images can be imported */
   Slot *mask_map, *img_map;
   int mask_n, img_n;
   unsigned mask_gen;
@@ -1033,6 +1061,36 @@ static int gl_resolve(BuiGpu *g)
   GL_FUNCS(GLF_LOAD)
 #  undef GLF_LOAD
   return 1;
+}
+
+static int gl_has_extension(BuiGpu *g, const char *name)
+{
+  GLint n = 0;
+  GL(glGetIntegerv)(GL_NUM_EXTENSIONS, &n);
+  for (GLint i = 0; i < n; i++) {
+    const char *ext = (const char *)GL(glGetStringi)(GL_EXTENSIONS, (GLuint)i);
+    if (ext && !strcmp(ext, name)) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+/* The optional entry points for imported memory; without them every
+ * BUI_PIXMAP_MEMORY_FD image is refused. */
+static void gl_resolve_memory(BuiGpu *g)
+{
+  g->memory_fd = 0;
+  if (!gl_has_extension(g, "GL_EXT_memory_object") || !gl_has_extension(g, "GL_EXT_memory_object_fd")) {
+    return;
+  }
+#  define GLF_LOAD(ret, name, args) \
+    if (!(g->f.name = (ret(*) args)get_proc(g, #name))) { \
+      return; \
+    }
+  GL_MEMORY_FUNCS(GLF_LOAD)
+#  undef GLF_LOAD
+  g->memory_fd = 1;
 }
 
 /* GLX: a core 3.3 context on `window` (0: on a 1x1 pbuffer). */
@@ -1293,7 +1351,8 @@ static GLuint program(BuiGpu *g, const char *vs_src, const char *fs_src)
   return p;
 }
 
-static GLuint tex_create(BuiGpu *g, GLint ifmt, int w, int h, GLenum fmt, GLenum type)
+/* A bound texture without storage; GL errors so far are dropped. */
+static GLuint tex_new(BuiGpu *g)
 {
   GLuint t = 0;
   GL(glGenTextures)(1, &t);
@@ -1305,6 +1364,12 @@ static GLuint tex_create(BuiGpu *g, GLint ifmt, int w, int h, GLenum fmt, GLenum
   GL(glTexParameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
   while (GL(glGetError)() != GL_NO_ERROR) {
   }
+  return t;
+}
+
+static GLuint tex_create(BuiGpu *g, GLint ifmt, int w, int h, GLenum fmt, GLenum type)
+{
+  GLuint t = tex_new(g);
   GL(glTexImage2D)(GL_TEXTURE_2D, 0, ifmt, w, h, 0, fmt, type, NULL);
   if (GL(glGetError)() != GL_NO_ERROR) {
     GL(glDeleteTextures)(1, &t);
@@ -1344,6 +1409,7 @@ static int device_init(BuiGpu *g)
   if (g->max_tex < 2048) {
     return fail("2048 px textures");
   }
+  gl_resolve_memory(g);
   g->big_max = g->max_tex;
   const char *max_env = getenv("BUI_GPU_MAX_TEXTURE"); /* tests: force big-image tiling */
   if (max_env && atoi(max_env) >= 64 && atoi(max_env) < g->big_max) {
@@ -2262,9 +2328,14 @@ int bui_gpu_image(BuiGpu *g, uint64_t key, const uint32_t *argb, int w, int h, i
 
 /* -- big images: textures of their own (as gpu_d3d11.c) ----------------------------- */
 
+static int big_is_nv12(int format)
+{
+  return format == BUI_PIXMAP_NV12_BT601 || format == BUI_PIXMAP_NV12_BT709;
+}
+
 static size_t big_size(int format, int w, int h)
 {
-  return format == BUI_PIXMAP_ARGB ? (size_t)w * h * 4 : (size_t)w * h * 3 / 2;
+  return big_is_nv12(format) ? (size_t)w * h * 3 / 2 : (size_t)w * h * 4;
 }
 
 static void big_release(BuiGpu *g, BigTex *t)
@@ -2276,13 +2347,67 @@ static void big_release(BuiGpu *g, BigTex *t)
   if (t->uv_tex) {
     GL(glDeleteTextures)(1, &t->uv_tex);
   }
+  if (t->memory) {
+    GL(glDeleteMemoryObjectsEXT)(1, &t->memory);
+  }
   memset(t, 0, sizeof(*t));
+}
+
+/* Whether `uuid` is the device this context renders on (GL_DEVICE_UUID_EXT). */
+static int memory_on_this_device(BuiGpu *g, const uint8_t uuid[16])
+{
+  GLint n = 0;
+  GL(glGetIntegerv)(GL_NUM_DEVICE_UUIDS_EXT, &n);
+  for (GLint i = 0; i < n; i++) {
+    GLubyte ours[16] = {0};
+    GL(glGetUnsignedBytei_vEXT)(GL_DEVICE_UUID_EXT, (GLuint)i, ours);
+    if (!memcmp(ours, uuid, sizeof(ours))) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+/* Slot `t`'s texture as a view of the exporter's memory: nothing is copied,
+ * now or when the exporter writes. 0 when this context can't import it. */
+static int big_import(BuiGpu *g, BigTex *t, const BuiPixmapMemory *m)
+{
+  if (!g->memory_fd || !memory_on_this_device(g, m->device_uuid)) {
+    return 0;
+  }
+  const int fd = fcntl(m->fd, F_DUPFD_CLOEXEC, 0); /* a successful import owns its fd */
+  if (fd < 0) {
+    return 0;
+  }
+  t->tex = tex_new(g);
+  GL(glCreateMemoryObjectsEXT)(1, &t->memory);
+  const GLint dedicated = m->dedicated != 0;
+  GL(glMemoryObjectParameterivEXT)(t->memory, GL_DEDICATED_MEMORY_OBJECT_EXT, &dedicated);
+  GL(glImportMemoryFdEXT)(t->memory, m->allocation_size, GL_HANDLE_TYPE_OPAQUE_FD_EXT, fd);
+  if (GL(glGetError)() != GL_NO_ERROR) {
+    close(fd);
+  }
+  else {
+    GL(glTexParameteri)(GL_TEXTURE_2D, GL_TEXTURE_TILING_EXT, GL_OPTIMAL_TILING_EXT);
+    GL(glTexParameteri)(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_ONE); /* opaque: as premultiplied */
+    GL(glTexStorageMem2DEXT)(GL_TEXTURE_2D, 1, GL_RGBA8, t->w, t->h, t->memory, 0);
+    if (GL(glGetError)() == GL_NO_ERROR) {
+      return 1;
+    }
+  }
+  GL(glDeleteTextures)(1, &t->tex);
+  GL(glDeleteMemoryObjectsEXT)(1, &t->memory);
+  t->tex = t->memory = 0;
+  return 0;
 }
 
 /* `px` into slot `t`'s textures (created first when `create`). */
 static int big_upload(BuiGpu *g, BigTex *t, int create, const uint32_t *px, int stride)
 {
-  const int nv12 = t->format != BUI_PIXMAP_ARGB;
+  if (t->format == BUI_PIXMAP_MEMORY_FD) { /* the exporter's pixels are the texture's */
+    return !create || big_import(g, t, (const BuiPixmapMemory *)px);
+  }
+  const int nv12 = big_is_nv12(t->format);
   if (create) {
     t->tex = nv12 ? tex_create(g, GL_R8, t->w, t->h, GL_RED, GL_UNSIGNED_BYTE) :
                     tex_create(g, GL_RGBA8, t->w, t->h, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV);

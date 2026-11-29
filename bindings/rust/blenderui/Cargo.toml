@@ -59,3 +59,9 @@ portable-text = ["blenderui-sys/portable-text"]
 # Encoding only: the website-screenshot examples (examples/site) write PNGs.
 # The library decodes every format with the kit (no Rust image decoder).
 png = "0.17"
+
+# tests/memory_fd.rs: a Vulkan image whose memory BUI imports
+# (Image::from_memory_fd). libvulkan is loaded at run time; without it, or
+# without a device, the test skips.
+[target.'cfg(unix)'.dev-dependencies]
+ash = "0.38"

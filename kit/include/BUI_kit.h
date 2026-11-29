@@ -381,6 +381,24 @@ BKImBuf *BK_imbuf_from_argb(const uint32_t *argb, int w, int h); /* premultiplie
  * redraw, and the GPU renderers update its one texture rather than make one
  * (no allocation). 0, nothing changed, for another size or an animation. */
 int BK_imbuf_write_rgba(BKImBuf *ib, const unsigned char *rgba, int w, int h, int stride);
+/* An image whose pixels stay in GPU memory another renderer exported as an
+ * opaque fd (Vulkan: VK_FORMAT_R8G8B8A8_UNORM, optimal tiling, one mip, an
+ * allocation of `allocation_size` bytes, `dedicated` to the image or not, on
+ * the device `device_uuid`; sRGB-encoded straight RGBA, top row first, drawn
+ * opaque). The OpenGL renderer imports it at its first draw
+ * (GL_EXT_memory_object_fd) and samples it where it is: no pixel is copied.
+ * There is no synchronization: the producer finishes writing, then calls
+ * BK_imbuf_memory_changed. Takes `fd`: closed when the image is freed, or
+ * here on failure (NULL). */
+BKImBuf *BK_imbuf_from_memory_fd(int fd, uint64_t allocation_size, int dedicated, int w, int h,
+                                 const uint8_t device_uuid[16]);
+/* Whether the raster that drew such an image last shows it: -1 it can't (the
+ * software raster, no GL_EXT_memory_object_fd, another device than
+ * GL_DEVICE_UUID_EXT, or not such an image), 0 not drawn yet, 1 imported and
+ * drawn. On -1 show the frames with BK_imbuf_write_rgba instead. */
+int BK_imbuf_memory_state(const BKImBuf *ib);
+/* The producer wrote new pixels: BK_canvas_damage_images redraws where it shows. */
+void BK_imbuf_memory_changed(BKImBuf *ib);
 void BK_imbuf_free(BKImBuf *ib);
 int BK_imbuf_size(const BKImBuf *ib, int *r_w, int *r_h); /* returns the frame count */
 int BK_imbuf_format(const BKImBuf *ib);
@@ -511,6 +529,11 @@ void BK_canvas_add_item(BKNode *canvas, const BKCanvasItem *item);
  * BK_canvas_truncate with the new count (drops the rest). Only items that changed are redrawn. */
 void BK_canvas_put_item(BKNode *canvas, int index, const BKCanvasItem *item);
 void BK_canvas_truncate(BKNode *canvas, int count); /* append, ids not checked */
+/* Redraws the image items whose image changed in place since they were put
+ * or last damaged (BK_imbuf_write_rgba, BK_imbuf_memory_changed), and only
+ * their boxes: a live view repaints without its display list being built
+ * again. Returns how many were damaged. */
+int BK_canvas_damage_images(BKNode *canvas);
 void BK_canvas_delete(BKNode *canvas, int id);                     /* id < 0: all */
 void BK_canvas_raise(BKNode *canvas, int id, int to_top);
 int BK_canvas_count(BKNode *canvas);

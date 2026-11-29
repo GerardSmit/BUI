@@ -82,8 +82,10 @@ int bui_gpu_image(BuiGpu *g, uint64_t key, const uint32_t *argb, int w, int h, i
  * allocation per frame). `format` is BUI_PIXMAP_*: ARGB rows are `stride`
  * pixels apart; NV12 (stride w) becomes an R8 luma and an R8G8 chroma
  * texture, which image instances sample as YCbCr when their p[3] is the
- * format. Returns a texture handle > 0 for bui_gpu_inst_image, 0 when it
- * can't be made. Unused ones are freed. */
+ * format; BUI_PIXMAP_MEMORY_FD (`px`: a BuiPixmapMemory) is imported, not
+ * uploaded, where the device can (OpenGL with GL_EXT_memory_object_fd on the
+ * exporting device). Returns a texture handle > 0 for bui_gpu_inst_image, 0
+ * when it can't be made. Unused ones are freed. */
 int bui_gpu_image_tex(BuiGpu *g, uint64_t key, uint64_t base, int stream, int format,
                       const uint32_t *px, int stride, int w, int h);
 /* The largest texture side the device takes (images over it are tiled). */

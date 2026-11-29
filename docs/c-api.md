@@ -133,6 +133,19 @@ and `BK_set_animations(0)` holds them all. To step one yourself:
 in place (a live view shown with `BK_node_set_imbuf` or a canvas item's
 `imbuf`): at the next redraw the GPU renderers update its one texture rather
 than make a new one (`BKImageStats.textures` / `texture_updates` count them).
+`BK_canvas_damage_images(canvas)` redraws the image items whose image changed
+in place since they were put, and only their boxes: a live view repaints
+without its display list being built again.
+`BK_imbuf_from_memory_fd(fd, allocation_size, dedicated, w, h, device_uuid)`
+is an image whose pixels stay in GPU memory a Vulkan renderer exported as an
+opaque fd (`VK_FORMAT_R8G8B8A8_UNORM`, optimal tiling, one mip; sRGB-encoded
+straight RGBA, top row first, drawn opaque). The OpenGL renderer imports it
+at its first draw (`GL_EXT_memory_object_fd`) and samples it in place.
+`BK_imbuf_memory_state` is -1 where that can't be (the software raster, no
+extension, another device than `GL_DEVICE_UUID_EXT`: fall back to
+`BK_imbuf_write_rgba`), 0 before the first draw, 1 once imported. Nothing
+synchronizes the two renderers: the producer finishes a frame, then calls
+`BK_imbuf_memory_changed` and `BK_canvas_damage_images`.
 
 ## Video
 

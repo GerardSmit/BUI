@@ -57,7 +57,7 @@ let logo = std::sync::Arc::new(blenderui::Image::open("logo.webp").unwrap());
 img().image(logo.clone());
 ```
 
-`blenderui::Image` also has `decode(bytes, max_w, max_h)`, `from_rgba`, `to_rgba` and `texture()`. For a live frame (a game view), keep one `Arc<Image>` in the tree and call `image.write_rgba(&rgba)` each frame (same size, else `false`), then mark the window dirty: the GPU updates the image's one texture in place. The data table has an image column (`CellRender::Image`: the cell's text is a path) and the virtual list's chat messages show `Record::media`; both load only the rows on screen.
+`blenderui::Image` also has `decode(bytes, max_w, max_h)`, `from_rgba`, `to_rgba` and `texture()`. For a live frame (a game view), keep one `Arc<Image>` in the tree and call `image.write_rgba(&rgba)` each frame (same size, else `false`), then `window.repaint()`: the window draws again without rendering the view, only the image's box is redrawn, and the GPU updates the image's one texture in place. A frame a Vulkan renderer holds on the same GPU is shown without a copy: `Image::from_memory_fd(fd, allocation_size, dedicated, width, height, device_uuid)` imports the image memory it exported as an opaque fd (`GL_EXT_memory_object_fd`); call `image.memory_changed()` and `window.repaint()` per frame, and use `write_rgba` instead when `image.memory_state()` is `MemoryState::Unsupported`. The data table has an image column (`CellRender::Image`: the cell's text is a path) and the virtual list's chat messages show `Record::media`; both load only the rows on screen.
 
 </Tab>
 <Tab label="JavaScript">
@@ -106,6 +106,12 @@ BK_imbuf_free(ib);
 BKImBuf *view = BK_imbuf_from_rgba(frame, 1862, 1052, 0);
 BK_node_set_imbuf(node, view);
 BK_imbuf_write_rgba(view, next_frame, 1862, 1052, 0);  /* each frame; 0 for another size */
+BK_canvas_damage_images(canvas);                       /* canvas items: redraw only their boxes */
+
+/* or no copy: a Vulkan image's exported memory, imported by the OpenGL renderer */
+BKImBuf *shared = BK_imbuf_from_memory_fd(fd, allocation_size, 1, 1862, 1052, device_uuid);
+BK_imbuf_memory_changed(shared);                       /* after the producer wrote a frame */
+if (BK_imbuf_memory_state(shared) < 0) { /* drawn, and this window can't import it: write_rgba */ }
 ```
 
 </Tab>

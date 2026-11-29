@@ -687,6 +687,7 @@ typedef struct CItem {
   float *coords;
   char *text;
   BKImageRef img; /* BK_ITEM_IMAGE: rgba (copied), imbuf (borrowed) or src (cached) */
+  uint64_t img_key; /* the pixels `img` held when the item was put or last damaged */
   int coords_cap; /* floats allocated in coords */
   int text_cap;   /* bytes allocated in text */
 } CItem;
@@ -849,6 +850,7 @@ static void citem_assign(CItem *c, const BKCanvasItem *item)
   else {
     bk_image_ref_set_rgba(&c->img, item->rgba, item->iw, item->ih);
   }
+  c->img_key = bk_image_ref_key(&c->img);
   c->it = *item;
   c->it.coords = c->coords;
   c->it.text = tl ? c->text : NULL;
@@ -1055,6 +1057,44 @@ void BK_canvas_put_item(BKNode *n, int index, const BKCanvasItem *item)
   citem_assign(&d->items[index], item);
   canvas_damage(n, &d->items[index]); /* where it is */
   d->idx_valid = false; /* ids may have changed */
+}
+
+int BK_canvas_damage_images(BKNode *n)
+{
+  BKContext *ctx = n->cls == &bk_cls_canvas ? bk_ctx(n) : NULL;
+  if (!ctx) {
+    return 0;
+  }
+  CanvasData *d = CANVAS(n);
+  const float ox = (float)(n->x - n->scroll_x), oy = (float)(n->y - n->scroll);
+  int damaged = 0;
+  for (int i = 0; i < d->n; i++) {
+    CItem *ci = &d->items[i];
+    const uint64_t key = bk_image_ref_key(&ci->img);
+    if (key == ci->img_key) {
+      continue;
+    }
+    ci->img_key = key;
+    damaged++;
+    float b[4];
+    if (ci->it.hidden || canvas_all_damaged(n) || !citem_image_box(ci, b)) {
+      continue;
+    }
+    /* the box itself: its pixels changed, not its outline (no margin), and a
+     * view that fills the canvas is still not a reason to redraw the rest */
+    float x0 = b[0], y0 = b[1], x1 = b[0] + b[2], y1 = b[1] + b[3];
+    if (ci->it.clip_on) {
+      x0 = BK_MAX(x0, ci->it.clip[0]);
+      y0 = BK_MAX(y0, ci->it.clip[1]);
+      x1 = BK_MIN(x1, ci->it.clip[0] + ci->it.clip[2]);
+      y1 = BK_MIN(y1, ci->it.clip[1] + ci->it.clip[3]);
+    }
+    const int rx0 = BK_MAX(n->x, (int)floorf(ox + x0)), ry0 = BK_MAX(n->y, (int)floorf(oy + y0));
+    const int rx1 = BK_MIN(n->x + n->w, (int)ceilf(ox + x1));
+    const int ry1 = BK_MIN(n->y + n->h, (int)ceilf(oy + y1));
+    bk_ctx_dirty_rect(ctx, bk_rect(rx0, ry0, rx1 - rx0, ry1 - ry0));
+  }
+  return damaged;
 }
 
 void BK_canvas_truncate(BKNode *n, int count)

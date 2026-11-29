@@ -41,7 +41,8 @@ struct BKImBuf {
   int x, y;       /* size in pixels (ImBuf::x, ::y) */
   int frames;     /* >= 1 */
   int ftype;      /* BK_IMAGE_* it was decoded from (BK_IMAGE_VIDEO: a movie frame) */
-  int format;     /* BUI_PIXMAP_*: ARGB, or NV12 (one frame; `rect` holds its planes) */
+  int format;     /* BUI_PIXMAP_*: ARGB, NV12 (one frame; `rect` holds its planes) or
+                   * MEMORY_FD (`rect` is its BuiPixmapMemory: no pixels here) */
   uint64_t stream; /* frames of one playing movie share it (one GPU texture); 0 else */
   int src_x, src_y; /* intrinsic size of the source (after EXIF orientation) */
   float crop[4];    /* the part to draw (x, y, w, h in these pixels): the visible
@@ -363,6 +364,10 @@ const BKImBuf *bk_video_frame(BKVideo *v, const BKImageFit *target, const int re
 bool bk_video_size(const BKVideo *v, int *r_w, int *r_h);
 /* Intrinsic size (a source reads its header once). */
 bool bk_image_ref_size(const BKImageRef *ref, int *r_w, int *r_h);
+/* The key of the pixels a node's or item's own image holds now (it changes
+ * when they are rewritten in place); 0 for sources and videos, which damage
+ * what shows them themselves. */
+uint64_t bk_image_ref_key(const BKImageRef *ref);
 
 /* An image placed for drawing: `dst` in window pixels, `src` in its pixels. */
 typedef struct BKImageDraw {

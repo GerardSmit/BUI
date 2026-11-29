@@ -133,7 +133,7 @@ pub use element::*;
 pub use list::{uniform_list, UniformList};
 pub use events::*;
 pub use geometry::{point, px, relative, rems, size, Bounds, Length, Pixels, Point, Rems, Size};
-pub use paint::{image_stats, set_image_budget, Animation, Image, Painter};
+pub use paint::{image_stats, set_image_budget, Animation, Image, MemoryState, Painter};
 pub use video::{Video, VideoState};
 pub use styled::{FontWeight, StyleBlock, Styled};
 pub use window::*;

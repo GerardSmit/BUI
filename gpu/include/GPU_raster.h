@@ -138,7 +138,11 @@ void BUI_raster_widget_base(BuiRaster *r, const BuiWidgetBase *params);
  * hashes the pixels at each draw (small, short-lived images). `stream`
  * nonzero marks successive frames of one stream (a video): GPU renderers
  * keep one texture for it and update it in place when `key` changes;
- * BUI_image_forget(stream) frees it. */
+ * BUI_image_forget(stream) frees it.
+ * BUI_PIXMAP_MEMORY_FD: the pixels are in GPU memory another API exported
+ * (`px` points at a BuiPixmapMemory). The OpenGL renderer imports it once
+ * per stream and samples it where it is: a new `key` says the exporter wrote
+ * new pixels, nothing is uploaded. Nothing else can draw it. */
 typedef struct BuiPixmap {
   const uint32_t *px;
   int w, h;
@@ -150,6 +154,22 @@ enum {
   BUI_PIXMAP_ARGB = 0,      /* premultiplied 0xAARRGGBB */
   BUI_PIXMAP_NV12_BT601 = 1, /* YCbCr 4:2:0, BT.601 (SD video) */
   BUI_PIXMAP_NV12_BT709 = 2, /* YCbCr 4:2:0, BT.709 (HD video) */
+  BUI_PIXMAP_MEMORY_FD = 3, /* a BuiPixmapMemory: straight RGBA8, drawn opaque */
+};
+/* One w x h image in device memory exported as an opaque fd (Vulkan's
+ * VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD: VK_FORMAT_R8G8B8A8_UNORM, optimal
+ * tiling, one mip, rows top-down), for GL_EXT_memory_object_fd. */
+typedef struct BuiPixmapMemory {
+  int fd; /* stays the owner's: each import duplicates it */
+  int dedicated; /* the allocation is dedicated to the image */
+  uint64_t allocation_size;
+  uint8_t device_uuid[16]; /* the exporting device: only that device can import */
+  int state; /* BUI_MEMORY_*, from the raster that drew it last */
+} BuiPixmapMemory;
+enum {
+  BUI_MEMORY_UNSUPPORTED = -1, /* the software raster, or a GPU that can't import it */
+  BUI_MEMORY_PENDING = 0,      /* not drawn yet */
+  BUI_MEMORY_READY = 1,        /* imported and drawn */
 };
 enum {
   BUI_IMAGE_NEAREST = 1 << 0, /* nearest texel (CSS image-rendering: pixelated); else bilinear */

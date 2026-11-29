@@ -265,6 +265,10 @@ unsafe extern "C" {
     pub fn BK_imbuf_load(path: *const c_char, max_w: c_int, max_h: c_int) -> *mut BKImBuf;
     pub fn BK_imbuf_from_rgba(rgba: *const c_uchar, w: c_int, h: c_int, stride: c_int) -> *mut BKImBuf;
     pub fn BK_imbuf_write_rgba(ib: *mut BKImBuf, rgba: *const c_uchar, w: c_int, h: c_int, stride: c_int) -> c_int;
+    pub fn BK_imbuf_from_memory_fd(fd: c_int, allocation_size: u64, dedicated: c_int, w: c_int, h: c_int,
+                                   device_uuid: *const u8) -> *mut BKImBuf;
+    pub fn BK_imbuf_memory_state(ib: *const BKImBuf) -> c_int;
+    pub fn BK_imbuf_memory_changed(ib: *mut BKImBuf);
     pub fn BK_imbuf_free(ib: *mut BKImBuf);
     pub fn BK_imbuf_size(ib: *const BKImBuf, r_w: *mut c_int, r_h: *mut c_int) -> c_int;
     pub fn BK_imbuf_pixels(ib: *const BKImBuf, frame: c_int) -> *const u32;
@@ -346,6 +350,7 @@ unsafe extern "C" {
     pub fn BK_canvas_rasterize(items: *const BKCanvasItem, n: c_int, x0: f32, y0: f32, w: c_int, h: c_int,
                                rgba: *mut u8) -> c_int;
     pub fn BK_canvas_truncate(canvas: *mut BKNode, count: c_int);
+    pub fn BK_canvas_damage_images(canvas: *mut BKNode) -> c_int;
     pub fn BK_canvas_delete(canvas: *mut BKNode, id: c_int);
     pub fn BK_canvas_count(canvas: *mut BKNode) -> c_int;
 
@@ -406,6 +411,11 @@ unsafe extern "C" {
     pub fn BUI_raster_width(r: *const BuiRaster) -> c_int;
     pub fn BUI_raster_height(r: *const BuiRaster) -> c_int;
     pub fn BUI_raster_pixels(r: *const BuiRaster) -> *const u32;
+    /// Damage of the last rendered frame as `[x, y, w, h]` rects; returns the count.
+    pub fn BUI_raster_damage(r: *const BuiRaster, r_rects: *mut *const [c_int; 4]) -> c_int;
+    /// Draw `r` on the GPU: into `window_handle`, or offscreen when null.
+    pub fn BUI_raster_gpu_attach(r: *mut BuiRaster, window_handle: *mut c_void, wait: c_int) -> c_int;
+    pub fn BUI_raster_is_gpu(r: *const BuiRaster) -> c_int;
     pub fn BUI_text_measure(family: *const c_char, flags: c_int, size: c_float,
                             utf8: *const c_char, len: c_int, r_width: *mut c_float) -> c_int;
     /// Registers a TrueType/OpenType font (copied) for `family` + style flags.

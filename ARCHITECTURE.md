@@ -115,7 +115,10 @@ the software raster filters them bilinearly (exact copies at 1:1); the GPU
 renderers place each key once in the RGBA atlas and sample it the same way.
 Images over 2047 px get a texture of their own (tiled past the device
 limit), freed when the kit frees the image (`BUI_image_forget`) or when
-unused. Animated images (`kit/intern/image/anim.c`, `play.c`) are decoded a
+unused. An image can also stay in GPU memory another renderer exported
+(`BUI_PIXMAP_MEMORY_FD`, `BK_imbuf_from_memory_fd`): the OpenGL renderer
+imports it once with `GL_EXT_memory_object_fd` and samples it in place; the
+other renderers draw nothing for it. Animated images (`kit/intern/image/anim.c`, `play.c`) are decoded a
 frame at a time on the workers and advance on the context's frame timer,
 shared with custom nodes (`bk_ctx_arm_timer`), only while on screen.
 

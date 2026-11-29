@@ -163,3 +163,74 @@ fn write_rgba_rewrites_a_shown_image_in_place() {
         assert_eq!(after.textures, before.textures, "no new texture: {after:?}");
     });
 }
+
+struct Counted {
+    image: std::sync::Arc<Image>,
+    renders: std::rc::Rc<std::cell::Cell<u32>>,
+}
+impl Render for Counted {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.renders.set(self.renders.get() + 1);
+        div().child(div().id("label").child("frame"))
+            .child(img().id("live").image(self.image.clone()).w(px(128.0)).h(px(64.0)))
+    }
+}
+
+#[test]
+fn repaint_redraws_a_rewritten_image_without_rendering_the_view() {
+    let solid = |rgb: [u8; 3]| [rgb[0], rgb[1], rgb[2], 255].repeat(128 * 64);
+    let live = std::sync::Arc::new(Image::from_rgba(128, 64, &solid([255, 0, 0])).unwrap());
+    let renders = std::rc::Rc::new(std::cell::Cell::new(0));
+    Application::headless().run(|cx| {
+        let opts = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds { origin: point(px(0.0), px(0.0)), size: size(px(400.0), px(300.0)) })),
+            ..Default::default()
+        };
+        let view = Counted { image: live.clone(), renders: renders.clone() };
+        let win = cx.open_window(opts, move |_, cx| cx.new(|_| view)).unwrap();
+        let center = |cx: &mut App| {
+            let b = cx.element_bounds(win.id, "live").unwrap();
+            let (pw, _, px) = cx.draw(win.id);
+            px[(b.origin.y as usize + 32) * pw + b.origin.x as usize + 64] & 0xffffff
+        };
+        assert_eq!(center(cx), 0xff0000);
+        assert_eq!(cx.draw_damage(win.id), Vec::<[i32; 4]>::new(), "an idle window redraws nothing");
+        let rendered = renders.get();
+        assert!(rendered >= 1);
+
+        let scale = win.update(cx, |_, w, _| w.scale_factor()).unwrap();
+        let b = cx.element_bounds(win.id, "live").unwrap();
+        // the image's box in device pixels, out to the raster's 64 x 32 damage tiles
+        let (x0, y0) = ((b.origin.x * scale).floor() as i32 / 64 * 64, (b.origin.y * scale).floor() as i32 / 32 * 32);
+        let x1 = (((b.origin.x + b.size.width) * scale).ceil() as i32 + 63) / 64 * 64;
+        let y1 = (((b.origin.y + b.size.height) * scale).ceil() as i32 + 31) / 32 * 32;
+        for (rgb, want) in [([0, 0, 255], 0x0000ff), ([0, 255, 0], 0x00ff00)] {
+            assert!(live.write_rgba(&solid(rgb)));
+            win.update(cx, |_, w, _| {
+                w.repaint();
+                assert!(!w.needs_render(), "a repaint is not a render");
+            });
+            let damage = cx.draw_damage(win.id);
+            assert!(!damage.is_empty(), "the image is redrawn");
+            for [x, y, w, h] in damage {
+                assert!(x >= x0 && y >= y0 && x + w <= x1 && y + h <= y1,
+                        "only the image is redrawn: {:?} in {:?}", [x, y, w, h], [x0, y0, x1, y1]);
+            }
+            assert_eq!(center(cx), want, "the repaint shows the new pixels");
+        }
+        assert_eq!(renders.get(), rendered, "the view did not render again");
+
+        win.update(cx, |_, w, _| w.repaint());
+        assert_eq!(cx.draw_damage(win.id), Vec::<[i32; 4]>::new(), "nothing was written: nothing to redraw");
+
+        // a window that renders anyway renders in full
+        assert!(live.write_rgba(&solid([255, 255, 0])));
+        win.update(cx, |_, w, _| {
+            w.refresh();
+            w.repaint();
+            assert!(w.needs_render());
+        });
+        assert_eq!(center(cx), 0xffff00);
+        assert_eq!(renders.get(), rendered + 1);
+    });
+}

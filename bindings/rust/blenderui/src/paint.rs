@@ -19,15 +19,31 @@ use blenderui_sys as sys;
 /// HDR, PNM and SVG. Cheap to share (`Arc<Image>`) and to pass every frame:
 /// the canvas borrows it, nothing is copied or converted per frame. A
 /// live frame (a game, a camera) rewrites its pixels with
-/// [`Image::write_rgba`]: one texture, updated in place.
+/// [`Image::write_rgba`]: one texture, updated in place; or, with no copy at
+/// all, shows the frame in the GPU memory its renderer exported
+/// ([`Image::from_memory_fd`]).
 pub struct Image {
     pub width: u32,
     pub height: u32,
     ib: std::ptr::NonNull<sys::BKImBuf>,
 }
 
-// SAFETY: a BKImBuf is written only by `write_rgba` on the UI thread, which
-// also draws it, and only Drop frees it.
+/// Whether a window shows an image made by [`Image::from_memory_fd`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MemoryState {
+    /// The window that drew it last can't import the memory: it draws on the
+    /// CPU, its OpenGL has no `GL_EXT_memory_object_fd`, or it runs on another
+    /// GPU than the exporter. Nothing is drawn: show the frames with
+    /// [`Image::write_rgba`] instead.
+    Unsupported,
+    /// Not drawn yet.
+    Pending,
+    /// Imported, and drawn from the exporter's memory.
+    Ready,
+}
+
+// SAFETY: a BKImBuf is written only by `write_rgba` and `memory_changed` on
+// the UI thread, which also draws it, and only Drop frees it.
 unsafe impl Send for Image {}
 // SAFETY: as above: other shared references only read it.
 unsafe impl Sync for Image {}
@@ -54,8 +70,8 @@ impl Image {
     /// Replaces the pixels with straight-alpha RGBA of the same size
     /// (`width * height * 4` bytes; copied once), on the UI thread, while
     /// windows keep showing this image: each draws the new pixels at its next
-    /// redraw (mark it dirty), and the GPU updates the image's one texture in
-    /// place. `false`, nothing changed, for any other length.
+    /// redraw ([`crate::Window::repaint`]), and the GPU updates the image's one
+    /// texture in place. `false`, nothing changed, for any other length.
     #[must_use]
     pub fn write_rgba(&self, rgba: &[u8]) -> bool {
         if rgba.len() != self.width as usize * self.height as usize * 4 {
@@ -64,6 +80,51 @@ impl Image {
         // SAFETY: `rgba` holds the `width * height * 4` bytes the kit reads;
         // the kit writes only the pixels this image owns.
         unsafe { sys::BK_imbuf_write_rgba(self.ib.as_ptr(), rgba.as_ptr(), self.width as i32, self.height as i32, 0) != 0 }
+    }
+
+    /// An image whose pixels stay in GPU memory another renderer exported as
+    /// an opaque fd: a Vulkan image (`VK_FORMAT_R8G8B8A8_UNORM`, optimal
+    /// tiling, one mip, left in `VK_IMAGE_LAYOUT_GENERAL`) on an allocation of
+    /// `allocation_size` bytes, `dedicated` to it or not, on the device with
+    /// `device_uuid` (`VkPhysicalDeviceIDProperties::deviceUUID`). The pixels
+    /// are sRGB-encoded straight RGBA, top row first, and are drawn opaque. A
+    /// GPU window (OpenGL with `GL_EXT_memory_object_fd`, on that device)
+    /// imports the memory at its first draw and samples it where it is:
+    /// nothing is copied, then or per frame. Nothing synchronizes the two
+    /// renderers: finish writing a frame, then call [`Image::memory_changed`]
+    /// and [`crate::Window::repaint`]. Read [`Image::memory_state`] after the
+    /// first draw. `None` for a size the allocation can't hold.
+    #[cfg(unix)]
+    #[must_use]
+    pub fn from_memory_fd(fd: std::os::fd::OwnedFd, allocation_size: u64, dedicated: bool, width: u32, height: u32,
+                          device_uuid: [u8; 16]) -> Option<Self> {
+        use std::os::fd::IntoRawFd;
+        let (w, h) = (i32::try_from(width).ok()?, i32::try_from(height).ok()?);
+        // SAFETY: the kit takes the fd (closing it on failure and with the
+        // image) and copies the UUID.
+        Self::wrap(unsafe {
+            sys::BK_imbuf_from_memory_fd(fd.into_raw_fd(), allocation_size, i32::from(dedicated), w, h,
+                                         device_uuid.as_ptr())
+        })
+    }
+
+    /// Whether the window that drew this image last shows it:
+    /// [`MemoryState::Unsupported`] also for an image that isn't in GPU memory.
+    #[must_use]
+    pub fn memory_state(&self) -> MemoryState {
+        // SAFETY: a live image.
+        match unsafe { sys::BK_imbuf_memory_state(self.ib.as_ptr()) } {
+            0 => MemoryState::Pending,
+            1 => MemoryState::Ready,
+            _ => MemoryState::Unsupported,
+        }
+    }
+
+    /// The exporter finished writing new pixels into the memory (UI thread):
+    /// the next [`crate::Window::repaint`] redraws where the image shows.
+    pub fn memory_changed(&self) {
+        // SAFETY: a live image; only its key changes.
+        unsafe { sys::BK_imbuf_memory_changed(self.ib.as_ptr()) };
     }
 
     /// Decode an encoded image, fitted within `max_w` x `max_h` (0: no limit;
