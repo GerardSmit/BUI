@@ -1871,3 +1871,13 @@ int bui_gpu_read(BuiGpu *g, uint32_t *dst, int w, int h)
 }
 
 #endif /* _WIN32 */
+
+#if !defined(BUI_GPU_GL) || defined(_WIN32)
+#  include "GPU_raster.h"
+
+int BUI_image_in_use(uint64_t stream)
+{
+  (void)stream;
+  return 0;
+}
+#endif

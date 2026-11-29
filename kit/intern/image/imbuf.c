@@ -555,23 +555,27 @@ int BK_imbuf_write_rgba(BKImBuf *ib, const unsigned char *rgba, int w, int h, in
   return 1;
 }
 
-BKImBuf *BK_imbuf_from_memory_fds(const BKImBufMemoryFd *memories, int count, int w, int h,
-                                  const uint8_t device_uuid[16])
+static void imb_close_fds(const int *fds, int stride, int count)
 {
-  const size_t head = (sizeof(BKImBuf) + 15) & ~(size_t)15;
-  bool valid = memories && device_uuid && count > 0 && count <= BK_IMB_MAX_MEMORIES && w > 0 &&
-               h > 0 && w <= BK_IMB_MAX_SIDE && h <= BK_IMB_MAX_SIDE;
-  for (int i = 0; valid && i < count; i++) {
-    valid = memories[i].fd >= 0 && memories[i].allocation_size >= (uint64_t)w * (uint64_t)h * 4;
-  }
-  const size_t size = head + (sizeof(BuiPixmapMemory) + sizeof(uint64_t)) * (size_t)BK_MAX(count, 0);
-  BKImBuf *ib = valid ? (BKImBuf *)MEM_callocN(size, "BKImBuf memory") : NULL;
-  if (!ib) {
-    for (int i = 0; memories && i < count; i++) {
-      if (memories[i].fd >= 0) {
-        close(memories[i].fd);
-      }
+  for (int i = 0; fds && i < count; i++) {
+    const int fd = *(const int *)((const char *)fds + (size_t)i * (size_t)stride);
+    if (fd >= 0) {
+      close(fd);
     }
+  }
+}
+
+static BKImBuf *imb_alloc_memories(int count, int w, int h)
+{
+  if (count <= 0 || count > BK_IMB_MAX_MEMORIES || w <= 0 || h <= 0 || w > BK_IMB_MAX_SIDE ||
+      h > BK_IMB_MAX_SIDE)
+  {
+    return NULL;
+  }
+  const size_t head = (sizeof(BKImBuf) + 15) & ~(size_t)15;
+  const size_t size = head + (sizeof(BuiPixmapMemory) + sizeof(uint64_t)) * (size_t)count;
+  BKImBuf *ib = (BKImBuf *)MEM_callocN(size, "BKImBuf memory");
+  if (!ib) {
     return NULL;
   }
   ib->x = ib->src_x = w;
@@ -582,14 +586,31 @@ BKImBuf *BK_imbuf_from_memory_fds(const BKImBufMemoryFd *memories, int count, in
   ib->size = size;
   ib->crop[2] = (float)w;
   ib->crop[3] = (float)h;
+  for (int i = 0; i < count; i++) {
+    imb_memories(ib)[i].state = BUI_MEMORY_PENDING;
+    imb_memory_streams(ib)[i] = imb_new_key(); /* one GPU texture each: its import */
+  }
+  return ib;
+}
+
+BKImBuf *BK_imbuf_from_memory_fds(const BKImBufMemoryFd *memories, int count, int w, int h,
+                                  const uint8_t device_uuid[16])
+{
+  bool valid = memories && device_uuid;
+  for (int i = 0; valid && i < count; i++) {
+    valid = memories[i].fd >= 0 && memories[i].allocation_size >= (uint64_t)w * (uint64_t)h * 4;
+  }
+  BKImBuf *ib = valid ? imb_alloc_memories(count, w, h) : NULL;
+  if (!ib) {
+    imb_close_fds(memories ? &memories->fd : NULL, (int)sizeof(*memories), count);
+    return NULL;
+  }
   BuiPixmapMemory *m = imb_memories(ib);
   for (int i = 0; i < count; i++) {
     m[i].fd = memories[i].fd;
     m[i].dedicated = memories[i].dedicated != 0;
     m[i].allocation_size = memories[i].allocation_size;
     memcpy(m[i].device_uuid, device_uuid, sizeof(m[i].device_uuid));
-    m[i].state = BUI_MEMORY_PENDING;
-    imb_memory_streams(ib)[i] = imb_new_key(); /* one GPU texture each: its import */
   }
   BK_imbuf_show_memory(ib, 0);
   return ib;
@@ -602,6 +623,37 @@ BKImBuf *BK_imbuf_from_memory_fd(int fd, uint64_t allocation_size, int dedicated
   return BK_imbuf_from_memory_fds(&memory, 1, w, h, device_uuid);
 }
 
+BKImBuf *BK_imbuf_from_dmabufs(const int *fds, int count, const BKImBufDmaBufPlane *planes,
+                               int nplanes, uint32_t fourcc, uint64_t modifier, int w, int h)
+{
+  bool valid = fds && planes && fourcc != 0 && nplanes > 0 && nplanes <= BUI_DMABUF_MAX_PLANES &&
+               planes[0].stride >= (uint64_t)BK_MAX(w, 0) * 4;
+  for (int i = 0; valid && i < nplanes; i++) {
+    valid = planes[i].offset <= UINT32_MAX && planes[i].stride > 0 && planes[i].stride <= UINT32_MAX;
+  }
+  for (int i = 0; valid && i < count; i++) {
+    valid = fds[i] >= 0;
+  }
+  BKImBuf *ib = valid ? imb_alloc_memories(count, w, h) : NULL;
+  if (!ib) {
+    imb_close_fds(fds, (int)sizeof(*fds), count);
+    return NULL;
+  }
+  BuiPixmapMemory *m = imb_memories(ib);
+  for (int i = 0; i < count; i++) {
+    m[i].fd = fds[i];
+    m[i].fourcc = fourcc;
+    m[i].modifier = modifier;
+    m[i].planes = nplanes;
+    for (int p = 0; p < nplanes; p++) {
+      m[i].offset[p] = (uint32_t)planes[p].offset;
+      m[i].stride[p] = (uint32_t)planes[p].stride;
+    }
+  }
+  BK_imbuf_show_memory(ib, 0);
+  return ib;
+}
+
 int BK_imbuf_show_memory(BKImBuf *ib, int index)
 {
   BuiPixmapMemory *memories = imb_memories(ib);
@@ -610,9 +662,71 @@ int BK_imbuf_show_memory(BKImBuf *ib, int index)
   }
   ib->rect = (uint32_t *)&memories[index];
   ib->stream = imb_memory_streams(ib)[index];
+  ib->memories_shown |= 1u << index;
   imb_rekey(ib);
   return 1;
 }
+
+int imb_memory_index(const BKImBuf *ib)
+{
+  const BuiPixmapMemory *memories = imb_memories(ib);
+  return memories ? (int)((const BuiPixmapMemory *)ib->rect - memories) : -1;
+}
+
+const BuiPixmapMemory *imb_memory(const BKImBuf *ib, int index, uint64_t *r_stream)
+{
+  const BuiPixmapMemory *memories = imb_memories(ib);
+  if (!memories || index < 0 || index >= ib->memories) {
+    return NULL;
+  }
+  *r_stream = imb_memory_streams(ib)[index];
+  return &memories[index];
+}
+
+bool imb_is_dmabuf(const BKImBuf *ib)
+{
+  const BuiPixmapMemory *memories = imb_memories(ib);
+  return memories && memories->fourcc != 0;
+}
+
+void imb_set_memory_state(const BKImBuf *ib, int state)
+{
+  BuiPixmapMemory *memories = imb_memories(ib);
+  for (int i = 0; memories && i < ib->memories; i++) {
+    memories[i].state = state;
+  }
+}
+
+int BK_imbuf_take_released(BKImBuf *ib, int *r_indices, int max)
+{
+  const int shown = imb_memory_index(ib);
+  int n = 0;
+  for (int i = 0; shown >= 0 && i < ib->memories && n < max; i++) {
+    const uint64_t stream = imb_memory_streams(ib)[i];
+    if ((ib->memories_shown & (1u << i)) && i != shown && !bk_cutout_memory_in_use(stream) &&
+        !BUI_image_in_use(stream))
+    {
+      ib->memories_shown &= ~(1u << i);
+      r_indices[n++] = i;
+    }
+  }
+  return n;
+}
+
+#ifndef BUI_WINDOW_WAYLAND
+bool bk_cutout_memory_in_use(uint64_t stream)
+{
+  (void)stream;
+  return false;
+}
+
+int BK_dmabuf_feedback(uint64_t *r_main_device, const BKDmaBufFormat **r_formats)
+{
+  *r_main_device = 0;
+  *r_formats = NULL;
+  return -1;
+}
+#endif
 
 int BK_imbuf_memory_state(const BKImBuf *ib)
 {

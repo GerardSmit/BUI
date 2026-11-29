@@ -1077,7 +1077,8 @@ int BK_canvas_damage_images(BKNode *n)
     ci->img_key = key;
     damaged++;
     float b[4];
-    if (ci->it.hidden || canvas_all_damaged(n) || !citem_image_box(ci, b)) {
+    const bool cutout = ci->img.kind == BK_IMREF_BORROWED && bk_cutout_changed(ctx, ci->img.u.borrowed);
+    if (cutout || ci->it.hidden || canvas_all_damaged(n) || !citem_image_box(ci, b)) {
       continue;
     }
     /* the box itself: its pixels changed, not its outline (no margin), and a

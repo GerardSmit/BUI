@@ -146,6 +146,51 @@ impl Image {
         }
     }
 
+    /// One image over several DMA_BUFs, one fd per memory (a frame), every
+    /// memory with the same `planes` (offset and stride of each, all in that
+    /// one fd), DRM `fourcc` (`AB24`, `XB24`, ...) and format `modifier`. A
+    /// Wayland window shows it on a subsurface of its own through
+    /// linux-dmabuf, below the window's surface, which is transparent where
+    /// it shows: the compositor composites the frames, BUI neither copies nor
+    /// draws them, and what BUI draws over it (menus, popups) stays on top.
+    /// [`Image::show_memory`] and [`crate::Window::repaint`] commit another
+    /// memory on that subsurface alone. [`Image::memory_state`] is
+    /// `Unsupported` where it can't show (no linux-dmabuf, the compositor
+    /// refused the buffers, any other window). Write a memory only once
+    /// [`Image::take_released`] gave it back. `None` for no memory, more than
+    /// 16, no or more than 4 planes, or a layout out of range.
+    #[cfg(unix)]
+    #[must_use]
+    pub fn from_dmabufs(memories: Vec<std::os::fd::OwnedFd>, planes: Vec<DmaBufPlane>, fourcc: u32, modifier: u64,
+                        width: u32, height: u32) -> Option<Self> {
+        use std::os::fd::IntoRawFd;
+        let (w, h) = (i32::try_from(width).ok()?, i32::try_from(height).ok()?);
+        let count = i32::try_from(memories.len()).ok()?;
+        let nplanes = i32::try_from(planes.len()).ok()?;
+        let fds: Vec<i32> = memories.into_iter().map(IntoRawFd::into_raw_fd).collect();
+        let planes: Vec<sys::BKImBufDmaBufPlane> = planes.iter()
+            .map(|p| sys::BKImBufDmaBufPlane { offset: p.offset, stride: p.stride })
+            .collect();
+        // SAFETY: the kit takes every fd (closing them on failure and with
+        // the image) and copies the plane list.
+        Self::wrap(unsafe {
+            sys::BK_imbuf_from_dmabufs(fds.as_ptr(), count, planes.as_ptr(), nplanes, fourcc, modifier, w, h)
+        })
+    }
+
+    /// The memories this image showed earlier that nothing reads any more
+    /// (UI thread): the compositor released them and they are not the one
+    /// attached, and the GPU finished every frame that sampled them. Each is
+    /// reported once per [`Image::show_memory`] of it: hand it back to the
+    /// producer then, and it never writes a frame still on screen.
+    #[must_use]
+    pub fn take_released(&self) -> Vec<usize> {
+        let mut out = [0i32; 16];
+        // SAFETY: a live image; the kit writes at most `out.len()` indices.
+        let n = unsafe { sys::BK_imbuf_take_released(self.ib.as_ptr(), out.as_mut_ptr(), out.len() as i32) };
+        out[..n.max(0) as usize].iter().map(|&i| i as usize).collect()
+    }
+
     /// The exporter finished writing new pixels into the memory shown (UI thread):
     /// the next [`crate::Window::repaint`] redraws where the image shows.
     pub fn memory_changed(&self) {
@@ -219,6 +264,48 @@ impl std::fmt::Debug for Image {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Image").field("width", &self.width).field("height", &self.height).finish_non_exhaustive()
     }
+}
+
+/// One plane of the DMA_BUFs of [`Image::from_dmabufs`]: where it starts in
+/// the fd and its row pitch, in bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DmaBufPlane {
+    pub offset: u64,
+    pub stride: u64,
+}
+
+/// The DMA_BUFs the compositor takes ([`dmabuf_feedback`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DmaBufFeedback {
+    /// The compositor's main device (a `dev_t`): allocate there.
+    pub main_device: u64,
+    /// Each DRM fourcc with its format modifiers.
+    pub formats: Vec<(u32, Vec<u64>)>,
+}
+
+/// The compositor's DMA_BUF formats: zwp_linux_dmabuf_v1's default feedback
+/// (its format table and tranches), or its modifier events before version 4.
+/// `None` when not on Wayland, before a window opened, or without
+/// linux-dmabuf. UI thread.
+#[must_use]
+pub fn dmabuf_feedback() -> Option<DmaBufFeedback> {
+    let (mut device, mut list) = (0u64, std::ptr::null());
+    // SAFETY: the kit writes both; the list stays valid while the display is
+    // open and is copied out here.
+    let n = unsafe { sys::BK_dmabuf_feedback(&raw mut device, &raw mut list) };
+    if n < 0 || list.is_null() {
+        return None;
+    }
+    // SAFETY: `n` entries at `list`, as the kit returned.
+    let pairs = unsafe { std::slice::from_raw_parts(list, n as usize) };
+    let mut formats: Vec<(u32, Vec<u64>)> = Vec::new();
+    for p in pairs {
+        match formats.iter_mut().find(|(f, _)| *f == p.fourcc) {
+            Some((_, mods)) => mods.push(p.modifier),
+            None => formats.push((p.fourcc, vec![p.modifier])),
+        }
+    }
+    Some(DmaBufFeedback { main_device: device, formats })
 }
 
 /// The image cache shared by every window (and every binding in the

@@ -25,6 +25,8 @@ WAYLAND_DYNLOAD_FN(wl_display_prepare_read)
 WAYLAND_DYNLOAD_FN(wl_display_read_events)
 WAYLAND_DYNLOAD_FN(wl_display_cancel_read)
 WAYLAND_DYNLOAD_FN(wl_display_roundtrip)
+/* BUI: DMA_BUF buffers are made on a queue of their own. */
+WAYLAND_DYNLOAD_FN(wl_display_roundtrip_queue)
 WAYLAND_DYNLOAD_FN(wl_display_flush)
 WAYLAND_DYNLOAD_FN(wl_display_get_error)
 WAYLAND_DYNLOAD_FN(wl_event_queue_destroy)
@@ -55,6 +57,9 @@ WAYLAND_DYNLOAD_IFACE(wl_registry_interface)
 WAYLAND_DYNLOAD_IFACE(wl_seat_interface)
 WAYLAND_DYNLOAD_IFACE(wl_shm_interface)
 WAYLAND_DYNLOAD_IFACE(wl_shm_pool_interface)
+/* BUI: DMA_BUF images show on subsurfaces. */
+WAYLAND_DYNLOAD_IFACE(wl_subcompositor_interface)
+WAYLAND_DYNLOAD_IFACE(wl_subsurface_interface)
 WAYLAND_DYNLOAD_IFACE(wl_surface_interface)
 WAYLAND_DYNLOAD_IFACE(wl_touch_interface)
 #else
@@ -82,6 +87,8 @@ struct WaylandDynload_Client {
   void WL_DYN_FN(wl_display_disconnect)(struct wl_display *display);
   int WL_DYN_FN(wl_display_dispatch)(struct wl_display *display);
   int WL_DYN_FN(wl_display_roundtrip)(struct wl_display *display);
+  int WL_DYN_FN(wl_display_roundtrip_queue)(struct wl_display *display,
+                                            struct wl_event_queue *queue);
   int WL_DYN_FN(wl_display_dispatch_pending)(struct wl_display *display);
   int WL_DYN_FN(wl_display_dispatch_queue)(struct wl_display *display,
                                            struct wl_event_queue *queue);
@@ -146,6 +153,8 @@ struct WaylandDynload_Client {
 #      define wl_display_cancel_read(...) \
         (*wayland_dynload_client.wl_display_cancel_read)(__VA_ARGS__)
 #      define wl_display_roundtrip(...) (*wayland_dynload_client.wl_display_roundtrip)(__VA_ARGS__)
+#      define wl_display_roundtrip_queue(...) \
+        (*wayland_dynload_client.wl_display_roundtrip_queue)(__VA_ARGS__)
 #      define wl_display_flush(...) (*wayland_dynload_client.wl_display_flush)(__VA_ARGS__)
 #      define wl_display_get_error(...) (*wayland_dynload_client.wl_display_get_error)(__VA_ARGS__)
 #      define wl_event_queue_destroy(...) \

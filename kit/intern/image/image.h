@@ -45,6 +45,7 @@ struct BKImBuf {
   int format;     /* BUI_PIXMAP_*: ARGB, NV12 (one frame; `rect` holds its planes) or
                    * MEMORY_FD (`rect` is the BuiPixmapMemory shown: no pixels here) */
   int memories;   /* MEMORY_FD: how many it holds (after the header, then their streams) */
+  unsigned memories_shown; /* shown since BK_imbuf_take_released last reported them */
   uint64_t stream; /* frames of one playing movie share it (one GPU texture), as do
                     * the frames written to one imported memory; 0 else */
   int src_x, src_y; /* intrinsic size of the source (after EXIF orientation) */
@@ -66,6 +67,47 @@ BKImBuf *imb_alloc(int x, int y, int frames);
 BKImBuf *imb_alloc_nv12(int x, int y, int format);
 /* A fresh unique key (BKImBuf keys, movie streams). */
 uint64_t imb_new_key(void);
+/* Images in imported memory: the index shown (-1 for other images), memory
+ * `index` and its stream (NULL past the end), whether they are DMA_BUFs, and
+ * the BUI_MEMORY_* state of all of them. */
+int imb_memory_index(const BKImBuf *ib);
+const BuiPixmapMemory *imb_memory(const BKImBuf *ib, int index, uint64_t *r_stream);
+bool imb_is_dmabuf(const BKImBuf *ib);
+void imb_set_memory_state(const BKImBuf *ib, int state);
+
+/* -- cutout.c ------------------------------------------------------------------ */
+
+/* DMA_BUF images a window host shows on surfaces of their own (a Wayland
+ * subsurface below the window's): the kit leaves their visible box
+ * transparent in the frame, and everything drawn later over it stays. */
+typedef struct BKCutout {
+  uint64_t id;        /* the stream of the image's first memory: the image while it lives */
+  const BKImBuf *ib;  /* only while `drawn` */
+  bool drawn;         /* drawn by the last render (else only kept from before) */
+  int memory;         /* the index shown */
+  uint64_t key;       /* the image's key then (new pixels in the same memory) */
+  int box[4];         /* visible part, x0 y0 x1 y1 in frame pixels, on the host's grid */
+  float dst[4];       /* the whole image, x y w h in frame pixels */
+  float src[4];       /* the part of the image drawn into dst */
+} BKCutout;
+#define BK_MAX_CUTOUTS 8
+/* A host shows the context's DMA_BUF images itself, on a grid of `grid`
+ * frame pixels (its buffer scale); 0: they draw through the raster. */
+void bk_cutout_enable(BKContext *ctx, int grid);
+/* Draws `ib` (a DMA_BUF image) as a cutout when the pass' context shows them:
+ * false when it doesn't. */
+bool bk_cutout_draw(const BKImBuf *ib, const float dst[4], const float src[4]);
+void bk_cutout_pass_begin(BKContext *ctx, int x0, int y0, int x1, int y1);
+void bk_cutout_render_end(BKContext *ctx, bool full);
+/* The image's shown memory changed and it is a cutout of `ctx`: no redraw is
+ * needed, the host shows the new memory (false: not a cutout there). */
+bool bk_cutout_changed(BKContext *ctx, const BKImBuf *ib);
+/* The context's cutouts after its last render. */
+const BKCutout *bk_cutouts(const BKContext *ctx, int *r_count);
+/* A window host still shows memory `stream` (it is attached, or the
+ * compositor holds it). */
+bool bk_cutout_memory_in_use(uint64_t stream);
+
 /* What the GPU renderers draw for `ib`. */
 static inline BuiPixmap imb_pixmap(const BKImBuf *ib)
 {

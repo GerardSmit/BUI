@@ -54,8 +54,13 @@ typedef char GLchar;
 typedef ptrdiff_t GLsizeiptr;
 typedef ptrdiff_t GLintptr;
 typedef uint64_t GLuint64;
+typedef struct __GLsync *GLsync;
 
 #  define GL_NO_ERROR 0
+#  define GL_SYNC_GPU_COMMANDS_COMPLETE 0x9117
+#  define GL_ALREADY_SIGNALED 0x911A
+#  define GL_SYNC_FLUSH_COMMANDS_BIT 0x00000001
+#  define GL_CONDITION_SATISFIED 0x911C
 #  define GL_FALSE 0
 #  define GL_TRIANGLES 0x0004
 #  define GL_TRIANGLE_STRIP 0x0005
@@ -138,6 +143,9 @@ typedef uint64_t GLuint64;
     F(void, glClearColor, (GLfloat, GLfloat, GLfloat, GLfloat)) \
     F(void, glClear, (GLbitfield)) \
     F(void, glFlush, (void)) \
+    F(GLsync, glFenceSync, (GLenum, GLbitfield)) \
+    F(GLenum, glClientWaitSync, (GLsync, GLbitfield, GLuint64)) \
+    F(void, glDeleteSync, (GLsync)) \
     F(void, glPixelStorei, (GLenum, GLint)) \
     F(void, glReadPixels, (GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void *)) \
     F(void, glGenTextures, (GLsizei, GLuint *)) \
@@ -984,6 +992,9 @@ struct BuiGpu {
   BigTex big[BIG_MAX];
   size_t big_bytes;
   unsigned frame, forget_seen;
+  GLsync fence;
+  unsigned fence_frame, done_frame;
+  BuiGpu *next_gpu;
   int big_max; /* the largest big-image texture side (max_tex, or less for tests) */
   int memory_fd; /* GL_EXT_memory_object_fd: BUI_PIXMAP_MEMORY_FD images can be imported */
   Slot *mask_map, *img_map;
@@ -1563,6 +1574,48 @@ static void *device_thread(void *arg)
   return NULL;
 }
 
+static BuiGpu *g_gpus = NULL;
+
+int BUI_image_in_use(uint64_t stream)
+{
+  for (const BuiGpu *g = g_gpus; g; g = g->next_gpu) {
+    for (int i = 0; i < BIG_MAX; i++) {
+      const BigTex *t = &g->big[i];
+      if (t->key && t->format == BUI_PIXMAP_MEMORY_FD && t->base == stream &&
+          (int)(t->used - g->done_frame) > 0)
+      {
+        return 1;
+      }
+    }
+  }
+  return 0;
+}
+
+static void fence_poll(BuiGpu *g)
+{
+  if (g->fence && g->fence_frame != g->frame) {
+    const GLenum status = GL(glClientWaitSync)(g->fence, GL_SYNC_FLUSH_COMMANDS_BIT, 0);
+    if (status != GL_ALREADY_SIGNALED && status != GL_CONDITION_SATISFIED &&
+        g->frame - g->fence_frame < BIG_IDLE)
+    {
+      return;
+    }
+    g->done_frame = g->fence_frame;
+  }
+  if (g->fence) {
+    GL(glDeleteSync)(g->fence);
+    g->fence = NULL;
+  }
+  for (int i = 0; i < BIG_MAX; i++) {
+    if (g->big[i].key && g->big[i].format == BUI_PIXMAP_MEMORY_FD) {
+      g->fence = GL(glFenceSync)(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+      g->fence_frame = g->frame;
+      return;
+    }
+  }
+  g->done_frame = g->frame;
+}
+
 BuiGpu *bui_gpu_create(void *handle, int alpha)
 {
   BuiGpu *g = (BuiGpu *)calloc(1, sizeof(BuiGpu));
@@ -1584,6 +1637,8 @@ BuiGpu *bui_gpu_create(void *handle, int alpha)
     bui_gpu_free(g);
     return NULL;
   }
+  g->next_gpu = g_gpus;
+  g_gpus = g;
   return g;
 }
 
@@ -1603,6 +1658,12 @@ void bui_gpu_free(BuiGpu *g)
   }
   if (g->has_thread) {
     pthread_join(g->thread, NULL);
+  }
+  for (BuiGpu **p = &g_gpus; *p; p = &(*p)->next_gpu) {
+    if (*p == g) {
+      *p = g->next_gpu;
+      break;
+    }
   }
   context_free(g); /* deletes the textures and buffers with it */
   free(g->dtex);
@@ -2372,7 +2433,7 @@ static int memory_on_this_device(BuiGpu *g, const uint8_t uuid[16])
  * now or when the exporter writes. 0 when this context can't import it. */
 static int big_import(BuiGpu *g, BigTex *t, const BuiPixmapMemory *m)
 {
-  if (!g->memory_fd || !memory_on_this_device(g, m->device_uuid)) {
+  if (!g->memory_fd || m->fourcc || !memory_on_this_device(g, m->device_uuid)) {
     return 0;
   }
   const int fd = fcntl(m->fd, F_DUPFD_CLOEXEC, 0); /* a successful import owns its fd */
@@ -2683,6 +2744,7 @@ static void flush(BuiGpu *g)
   }
   GL(glBindVertexArray)(0);
   g->n_b = g->n_inst = g->n_tv = g->n_mv = g->n_mi = 0;
+  fence_poll(g);
 }
 
 void bui_gpu_clear(BuiGpu *g, int x, int y, int w, int h)

@@ -412,6 +412,33 @@ int BK_imbuf_show_memory(BKImBuf *ib, int index);
  * than GL_DEVICE_UUID_EXT, or not such an image), 0 none drawn yet, 1
  * imported and drawn. On -1 show the frames with BK_imbuf_write_rgba instead. */
 int BK_imbuf_memory_state(const BKImBuf *ib);
+/* One image over several DMA_BUFs (one fd each, every plane in it) of the
+ * same layout: DRM `fourcc` (DRM_FORMAT_ABGR8888, XBGR8888, ...) with format
+ * `modifier`, `nplanes` planes at offset / stride in each fd. A Wayland window
+ * shows it on a subsurface through linux-dmabuf, nothing copied or drawn by
+ * BUI: BK_imbuf_show_memory picks the memory, BK_canvas_damage_images commits
+ * it. BK_imbuf_memory_state is -1 where it can't (no linux-dmabuf, the
+ * compositor refused the buffers, any other window). Takes every fd, as
+ * BK_imbuf_from_memory_fds; NULL for none, more than 16, or a bad layout. */
+typedef struct BKImBufDmaBufPlane {
+  uint64_t offset, stride;
+} BKImBufDmaBufPlane;
+BKImBuf *BK_imbuf_from_dmabufs(const int *fds, int count, const BKImBufDmaBufPlane *planes,
+                               int nplanes, uint32_t fourcc, uint64_t modifier, int w, int h);
+/* Memories the image showed earlier that nothing reads any more (the
+ * compositor released them and they are not attached; the GPU finished the
+ * frames that sampled them), each once per BK_imbuf_show_memory, into
+ * r_indices (up to `max`). Returns how many. UI thread. */
+int BK_imbuf_take_released(BKImBuf *ib, int *r_indices, int max);
+/* The compositor's DMA_BUF formats (zwp_linux_dmabuf_v1 default feedback, or
+ * its v3 modifier events): the main device (dev_t) and the (fourcc, modifier)
+ * pairs, valid until the display closes. -1 when not on Wayland or it has no
+ * linux-dmabuf. UI thread, once a window opened. */
+typedef struct BKDmaBufFormat {
+  uint32_t fourcc;
+  uint64_t modifier;
+} BKDmaBufFormat;
+int BK_dmabuf_feedback(uint64_t *r_main_device, const BKDmaBufFormat **r_formats);
 /* The producer wrote new pixels into the memory shown: BK_canvas_damage_images
  * redraws where it shows. */
 void BK_imbuf_memory_changed(BKImBuf *ib);

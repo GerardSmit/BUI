@@ -36,6 +36,7 @@ add_library(bui_kit STATIC
   intern/image/cache.c
   intern/image/loader.c
   intern/image/draw.c
+  intern/image/cutout.c
   intern/image/video.c
   intern/image/movie.c
   # Blender's UI sources copied and edited for the kit (C++; see blender/bk_blender.h)
@@ -189,6 +190,13 @@ elseif(UNIX AND NOT APPLE)
       if(EXISTS ${_wl_cursor_shape} AND EXISTS ${_wl_tablet})
         list(APPEND _wl_xml ${_wl_cursor_shape} ${_wl_tablet})
         target_compile_definitions(bui_kit PRIVATE BUI_WL_CURSOR_SHAPE)
+      endif()
+      # DMA_BUF images on subsurfaces the compositor scales and composites (BK_imbuf_from_dmabufs)
+      set(_wl_dmabuf ${BUI_WL_PROTOCOLS}/unstable/linux-dmabuf/linux-dmabuf-unstable-v1.xml)
+      set(_wl_viewporter ${BUI_WL_PROTOCOLS}/stable/viewporter/viewporter.xml)
+      if(EXISTS ${_wl_dmabuf} AND EXISTS ${_wl_viewporter})
+        list(APPEND _wl_xml ${_wl_dmabuf} ${_wl_viewporter})
+        target_compile_definitions(bui_kit PRIVATE BUI_WL_DMABUF)
       endif()
       foreach(_x ${_wl_xml})
         get_filename_component(_n ${_x} NAME_WE)

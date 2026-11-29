@@ -148,6 +148,9 @@ bool bk_image_ref_resolve(const BKImageRef *ref, int fit, int frame, const float
 
 void bk_image_draw_resolved(BuiRaster *r, const BKImageDraw *d, float alpha)
 {
+  if (r == bk_draw.r && bk_cutout_draw(d->ib, d->dst, d->src)) {
+    return;
+  }
   const BuiPixmap pm = imb_pixmap(d->ib);
   BUI_raster_image(r, d->dst[0], d->dst[1], d->dst[2], d->dst[3], &pm, d->src, alpha, 0);
 }
@@ -162,6 +165,10 @@ void bk_image_ref_draw(const BKImageRef *ref, int fit, int frame, const float bo
 
 void bk_imbuf_draw(const BKImBuf *ib, float x, float y, float w, float h, float alpha)
 {
+  const float dst[4] = {x, y, w, h};
+  if (bk_cutout_draw(ib, dst, NULL)) {
+    return;
+  }
   const BuiPixmap pm = imb_pixmap(ib);
   BUI_raster_image(bk_draw.r, x, y, w, h, &pm, NULL, alpha, 0);
 }

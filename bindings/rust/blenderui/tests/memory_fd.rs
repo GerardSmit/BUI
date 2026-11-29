@@ -74,6 +74,26 @@ fn the_software_raster_cannot_show_gpu_memory() {
     assert_eq!(still.memory_state(), MemoryState::Unsupported, "an image of pixels is not GPU memory");
 }
 
+#[test]
+fn a_dmabuf_image_shows_only_on_a_compositor() {
+    let fd = || OwnedFd::from(std::fs::File::open("/dev/null").unwrap());
+    let ab24 = u32::from_le_bytes(*b"AB24");
+    let plane = blenderui::DmaBufPlane { offset: 0, stride: u64::from(W * 4) };
+    assert!(Image::from_dmabufs(vec![fd()], vec![], ab24, 0, W, H).is_none(), "a plane is needed");
+    assert!(Image::from_dmabufs(vec![fd()], vec![plane; 5], ab24, 0, W, H).is_none(), "four at most");
+    assert!(Image::from_dmabufs(vec![fd()], vec![blenderui::DmaBufPlane { offset: 0, stride: u64::from(W * 4) - 1 }],
+                                ab24, 0, W, H).is_none(), "rows hold the width");
+    assert!(Image::from_dmabufs(vec![fd()], vec![plane], 0, 0, W, H).is_none(), "a fourcc is needed");
+    assert!(Image::from_dmabufs(Vec::new(), vec![plane], ab24, 0, W, H).is_none(), "no memory, no image");
+    let image = Arc::new(Image::from_dmabufs(vec![fd(), fd()], vec![plane], ab24, 0, W, H).unwrap());
+    assert_eq!(image.memory_state(), MemoryState::Pending);
+    show(&image, false, |_, _| assert_eq!(image.memory_state(), MemoryState::Unsupported, "a CPU window can't"));
+    assert!(image.show_memory(1));
+    assert_eq!(image.take_released(), vec![0], "nothing reads the memory shown before");
+    assert!(image.take_released().is_empty(), "reported once");
+    assert!(blenderui::dmabuf_feedback().is_none(), "no compositor here");
+}
+
 /// One Vulkan image as a game would export a frame: R8G8B8A8_UNORM, optimal
 /// tiling, one mip, a dedicated exportable allocation, left in the GENERAL
 /// layout with its writes complete.
@@ -295,6 +315,18 @@ fn one_image_cycles_through_vulkan_memories_by_repaint_alone() {
                 assert_eq!(cx.draw_damage(win.id), vec![[x0, y0, x1 - x0, y1 - y0]], "exactly the image is redrawn");
                 assert_eq!(shown(cx, &win), [want; 2], "{}: memory {index} shows", first.name);
             }
+            let mut released = image.take_released();
+            for _ in 0..8 {
+                if !released.is_empty() {
+                    break;
+                }
+                image.memory_changed();
+                win.update(cx, |_, w, _| w.repaint());
+                cx.draw_damage(win.id);
+                released.extend(image.take_released());
+            }
+            assert_eq!(released, vec![0], "memory 0 comes back once the GPU finished the frames that sampled it");
+            assert!(image.take_released().is_empty(), "and only once");
             // a memory written again while it shows
             second.clear([0x00, 0xcc, 0x44, 0xff]);
             image.memory_changed();

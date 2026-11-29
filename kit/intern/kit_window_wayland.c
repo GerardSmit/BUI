@@ -33,6 +33,10 @@
 #  ifdef BUI_WL_CURSOR_SHAPE
 #    include "cursor-shape-v1-client-protocol.h"
 #  endif
+#  ifdef BUI_WL_DMABUF
+#    include "linux-dmabuf-unstable-v1-client-protocol.h"
+#    include "viewporter-client-protocol.h"
+#  endif
 #  include "xdg-decoration-unstable-v1-client-protocol.h"
 #  include "xdg-shell-client-protocol.h"
 
@@ -111,6 +115,21 @@ typedef struct {
   bool busy, valid; /* held by the compositor; holds the frame before the last */
 } Buf;
 
+typedef struct {
+  uint64_t id;
+  struct wl_surface *surface;
+  struct wl_subsurface *subsurface;
+  struct wp_viewport *viewport;
+  struct wl_buffer *buffers[BK_IMB_MAX_MEMORIES];
+  uint64_t streams[BK_IMB_MAX_MEMORIES];
+  bool busy[BK_IMB_MAX_MEMORIES];
+  int count, w, h;
+  int attached;
+  uint64_t key;
+  int box[4];
+  float dst[4], src[4];
+} Cutout;
+
 struct BKWindow {
   BKContext *ctx;
   BKHost prev;
@@ -123,6 +142,9 @@ struct BKWindow {
   struct zwlr_layer_surface_v1 *layer_surface;
   struct wl_callback *frame_cb;
   Buf bufs[2];
+  Cutout cutouts[BK_MAX_CUTOUTS];
+  int ncutouts;
+  bool transparent;
   char *title;
   int open, configured, hidden;
   bool frameless; /* "override": no server-side frame (BUI draws none either) */
@@ -154,6 +176,17 @@ static struct {
   struct wl_compositor *compositor;
   uint32_t compositor_version;
   struct wl_shm *shm;
+  struct wl_subcompositor *subcompositor;
+#  ifdef BUI_WL_DMABUF
+  struct wp_viewporter *viewporter;
+  struct zwp_linux_dmabuf_v1 *dmabuf;
+  struct zwp_linux_dmabuf_feedback_v1 *dmabuf_feedback;
+#  endif
+  BKDmaBufFormat *dmabuf_formats, *dmabuf_pending;
+  int ndmabuf_formats, ndmabuf_pending, cap_formats, cap_pending;
+  uint64_t dmabuf_device;
+  const uint8_t *dmabuf_table;
+  size_t dmabuf_table_size;
   struct xdg_wm_base *wm_base;
   struct zxdg_decoration_manager_v1 *decoration_manager;
   struct zwlr_layer_shell_v1 *layer_shell;
@@ -305,6 +338,358 @@ static void copy_rect(Buf *b, const uint32_t *src, int stride_px, const int r[4]
   }
 }
 
+/* -- DMA_BUF images on subsurfaces (BKCutout) -- */
+
+static void formats_add(BKDmaBufFormat **list, int *n, int *cap, uint32_t fourcc, uint64_t modifier)
+{
+  for (int i = 0; i < *n; i++) {
+    if ((*list)[i].fourcc == fourcc && (*list)[i].modifier == modifier) {
+      return;
+    }
+  }
+  if (*n == *cap) {
+    const int grown = BK_MAX(64, *cap * 2);
+    BKDmaBufFormat *more = (BKDmaBufFormat *)realloc(*list, sizeof(**list) * (size_t)grown);
+    if (!more) {
+      return;
+    }
+    *list = more;
+    *cap = grown;
+  }
+  (*list)[(*n)++] = (BKDmaBufFormat){fourcc, modifier};
+}
+
+static bool format_supported(uint32_t fourcc, uint64_t modifier)
+{
+  for (int i = 0; i < g.ndmabuf_formats; i++) {
+    if (g.dmabuf_formats[i].fourcc == fourcc && g.dmabuf_formats[i].modifier == modifier) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool cutouts_available(void)
+{
+#  ifdef BUI_WL_DMABUF
+  return g.dmabuf && g.subcompositor && g.viewporter;
+#  else
+  return false;
+#  endif
+}
+
+int BK_dmabuf_feedback(uint64_t *r_main_device, const BKDmaBufFormat **r_formats)
+{
+  const bool known = cutouts_available() && g.ndmabuf_formats > 0;
+  *r_main_device = known ? g.dmabuf_device : 0;
+  *r_formats = known ? g.dmabuf_formats : NULL;
+  return known ? g.ndmabuf_formats : -1;
+}
+
+bool bk_cutout_memory_in_use(uint64_t stream)
+{
+  for (const BKWindow *w = g_windows; w; w = w->next) {
+    for (int i = 0; i < w->ncutouts; i++) {
+      const Cutout *c = &w->cutouts[i];
+      for (int m = 0; m < c->count; m++) {
+        if (c->streams[m] == stream && (c->busy[m] || c->attached == m)) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+#  ifdef BUI_WL_DMABUF
+
+static void feedback_table(void *d, struct zwp_linux_dmabuf_feedback_v1 *fb, int32_t fd, uint32_t size)
+{
+  if (g.dmabuf_table) {
+    munmap((void *)g.dmabuf_table, g.dmabuf_table_size);
+  }
+  void *table = mmap(NULL, size, PROT_READ, MAP_PRIVATE, fd, 0);
+  g.dmabuf_table = table == MAP_FAILED ? NULL : (const uint8_t *)table;
+  g.dmabuf_table_size = table == MAP_FAILED ? 0 : size;
+  close(fd);
+}
+
+static void feedback_main_device(void *d, struct zwp_linux_dmabuf_feedback_v1 *fb,
+                                 struct wl_array *device)
+{
+  dev_t dev = 0;
+  if (device->size == sizeof(dev)) {
+    memcpy(&dev, device->data, sizeof(dev));
+  }
+  g.dmabuf_device = (uint64_t)dev;
+}
+
+static void feedback_tranche_formats(void *d, struct zwp_linux_dmabuf_feedback_v1 *fb,
+                                     struct wl_array *indices)
+{
+  const uint16_t *index;
+  wl_array_for_each (index, indices) {
+    if (g.dmabuf_table && ((size_t)*index + 1) * 16 <= g.dmabuf_table_size) {
+      uint32_t fourcc;
+      uint64_t modifier;
+      memcpy(&fourcc, g.dmabuf_table + (size_t)*index * 16, sizeof(fourcc));
+      memcpy(&modifier, g.dmabuf_table + (size_t)*index * 16 + 8, sizeof(modifier));
+      formats_add(&g.dmabuf_pending, &g.ndmabuf_pending, &g.cap_pending, fourcc, modifier);
+    }
+  }
+}
+
+static void feedback_done(void *d, struct zwp_linux_dmabuf_feedback_v1 *fb)
+{
+  BKDmaBufFormat *list = g.dmabuf_formats;
+  const int cap = g.cap_formats;
+  g.dmabuf_formats = g.dmabuf_pending;
+  g.ndmabuf_formats = g.ndmabuf_pending;
+  g.cap_formats = g.cap_pending;
+  g.dmabuf_pending = list;
+  g.cap_pending = cap;
+  g.ndmabuf_pending = 0;
+}
+
+static struct zwp_linux_dmabuf_feedback_v1_listener feedback_listener = {
+    .done = feedback_done,
+    .format_table = feedback_table,
+    .main_device = feedback_main_device,
+    .tranche_formats = feedback_tranche_formats,
+};
+
+static void dmabuf_format(void *d, struct zwp_linux_dmabuf_v1 *dmabuf, uint32_t fourcc)
+{
+  formats_add(&g.dmabuf_formats, &g.ndmabuf_formats, &g.cap_formats, fourcc,
+              0x00ffffffffffffffull);
+}
+
+static void dmabuf_modifier(void *d, struct zwp_linux_dmabuf_v1 *dmabuf, uint32_t fourcc,
+                            uint32_t hi, uint32_t lo)
+{
+  formats_add(&g.dmabuf_formats, &g.ndmabuf_formats, &g.cap_formats, fourcc,
+              ((uint64_t)hi << 32) | lo);
+}
+
+static struct zwp_linux_dmabuf_v1_listener dmabuf_listener = {.format = dmabuf_format,
+                                                              .modifier = dmabuf_modifier};
+
+static void params_created(void *data, struct zwp_linux_buffer_params_v1 *params,
+                           struct wl_buffer *buffer)
+{
+  *(struct wl_buffer **)data = buffer;
+}
+
+static struct zwp_linux_buffer_params_v1_listener params_listener = {.created = params_created};
+
+static void cutout_buffer_release(void *data, struct wl_buffer *buffer)
+{
+  BKWindow *win = (BKWindow *)data;
+  for (int i = 0; i < win->ncutouts; i++) {
+    for (int m = 0; m < win->cutouts[i].count; m++) {
+      if (win->cutouts[i].buffers[m] == buffer) {
+        win->cutouts[i].busy[m] = false;
+      }
+    }
+  }
+}
+
+static struct wl_buffer_listener cutout_buffer_listener = {.release = cutout_buffer_release};
+
+static void cutout_destroy(Cutout *c)
+{
+  if (c->viewport) {
+    wp_viewport_destroy(c->viewport);
+  }
+  if (c->subsurface) {
+    wl_subsurface_destroy(c->subsurface);
+  }
+  if (c->surface) {
+    wl_surface_destroy(c->surface);
+  }
+  for (int m = 0; m < c->count; m++) {
+    if (c->buffers[m]) {
+      wl_buffer_destroy(c->buffers[m]);
+    }
+  }
+  memset(c, 0, sizeof(*c));
+}
+
+static bool cutout_create(BKWindow *win, Cutout *c, const BKCutout *k)
+{
+  uint64_t stream;
+  const BuiPixmapMemory *first = imb_memory(k->ib, 0, &stream);
+  if (!cutouts_available() || !first || !format_supported(first->fourcc, first->modifier)) {
+    return false;
+  }
+  memset(c, 0, sizeof(*c));
+  c->id = k->id;
+  c->count = k->ib->memories;
+  c->w = k->ib->x;
+  c->h = k->ib->y;
+  c->attached = -1;
+  struct wl_event_queue *queue = wl_display_create_queue(g.display);
+  struct zwp_linux_buffer_params_v1 *params[BK_IMB_MAX_MEMORIES];
+  for (int m = 0; m < c->count; m++) {
+    const BuiPixmapMemory *mem = imb_memory(k->ib, m, &c->streams[m]);
+    params[m] = zwp_linux_dmabuf_v1_create_params(g.dmabuf);
+    wl_proxy_set_queue((struct wl_proxy *)params[m], queue);
+    zwp_linux_buffer_params_v1_add_listener(params[m], &params_listener, &c->buffers[m]);
+    for (int p = 0; p < mem->planes; p++) {
+      zwp_linux_buffer_params_v1_add(params[m], mem->fd, (uint32_t)p, mem->offset[p],
+                                     mem->stride[p], (uint32_t)(mem->modifier >> 32),
+                                     (uint32_t)mem->modifier);
+    }
+    zwp_linux_buffer_params_v1_create(params[m], c->w, c->h, mem->fourcc, 0);
+  }
+  wl_display_roundtrip_queue(g.display, queue);
+  bool ok = true;
+  for (int m = 0; m < c->count; m++) {
+    zwp_linux_buffer_params_v1_destroy(params[m]);
+    if (c->buffers[m]) {
+      wl_proxy_set_queue((struct wl_proxy *)c->buffers[m], NULL);
+      wl_buffer_add_listener(c->buffers[m], &cutout_buffer_listener, win);
+    }
+    ok = ok && c->buffers[m];
+  }
+  wl_event_queue_destroy(queue);
+  if (!ok) {
+    cutout_destroy(c);
+    return false;
+  }
+  c->surface = wl_compositor_create_surface(g.compositor);
+  struct wl_region *none = wl_compositor_create_region(g.compositor);
+  wl_surface_set_input_region(c->surface, none);
+  wl_region_destroy(none);
+  c->subsurface = wl_subcompositor_get_subsurface(g.subcompositor, c->surface, win->surface);
+  wl_subsurface_place_below(c->subsurface, win->surface);
+  wl_subsurface_set_desync(c->subsurface);
+  c->viewport = wp_viewporter_get_viewport(g.viewporter, c->surface);
+  return true;
+}
+
+static bool cutout_place(BKWindow *win, Cutout *c, const BKCutout *k)
+{
+  const int s = win->bscale;
+  const double kx = k->src[2] / k->dst[2], ky = k->src[3] / k->dst[3];
+  const double sx = BK_MAX(0.0, k->src[0] + (k->box[0] - k->dst[0]) * kx);
+  const double sy = BK_MAX(0.0, k->src[1] + (k->box[1] - k->dst[1]) * ky);
+  const double ex = BK_MIN((double)c->w, k->src[0] + (k->box[2] - k->dst[0]) * kx);
+  const double ey = BK_MIN((double)c->h, k->src[1] + (k->box[3] - k->dst[1]) * ky);
+  const int32_t fx = (int32_t)floor(sx * 256.0), fy = (int32_t)floor(sy * 256.0);
+  const int32_t fw = (int32_t)floor(ex * 256.0) - fx, fh = (int32_t)floor(ey * 256.0) - fy;
+  if (fw <= 0 || fh <= 0) {
+    return false;
+  }
+  wl_subsurface_set_position(c->subsurface, k->box[0] / s, k->box[1] / s);
+  wp_viewport_set_source(c->viewport, fx, fy, fw, fh);
+  wp_viewport_set_destination(c->viewport, (k->box[2] - k->box[0]) / s,
+                              (k->box[3] - k->box[1]) / s);
+  memcpy(c->box, k->box, sizeof(c->box));
+  memcpy(c->dst, k->dst, sizeof(c->dst));
+  memcpy(c->src, k->src, sizeof(c->src));
+  return true;
+}
+
+static Cutout *cutout_find(BKWindow *win, uint64_t id)
+{
+  for (int i = 0; i < win->ncutouts; i++) {
+    if (win->cutouts[i].id == id) {
+      return &win->cutouts[i];
+    }
+  }
+  return NULL;
+}
+
+static void cutout_show(Cutout *c, const BKCutout *k)
+{
+  if (k->memory != c->attached || k->key != c->key) {
+    wl_surface_attach(c->surface, c->buffers[k->memory], 0, 0);
+    wl_surface_damage_buffer(c->surface, 0, 0, INT32_MAX, INT32_MAX);
+    c->busy[k->memory] = true;
+    c->attached = k->memory;
+    c->key = k->key;
+  }
+  wl_surface_commit(c->surface);
+}
+
+#  endif
+
+static void cutouts_clear(BKWindow *win)
+{
+#  ifdef BUI_WL_DMABUF
+  for (int i = 0; i < win->ncutouts; i++) {
+    cutout_destroy(&win->cutouts[i]);
+  }
+#  endif
+  win->ncutouts = 0;
+}
+
+static void cutouts_sync(BKWindow *win)
+{
+  int n;
+  const BKCutout *ks = bk_cutouts(win->ctx, &n);
+  for (int i = 0; i < win->ncutouts;) {
+    bool kept = false;
+    for (int k = 0; k < n && !kept; k++) {
+      kept = ks[k].id == win->cutouts[i].id;
+    }
+    if (kept) {
+      i++;
+      continue;
+    }
+#  ifdef BUI_WL_DMABUF
+    cutout_destroy(&win->cutouts[i]);
+#  endif
+    win->cutouts[i] = win->cutouts[--win->ncutouts];
+  }
+#  ifdef BUI_WL_DMABUF
+  for (int k = 0; k < n; k++) {
+    const BKCutout *cut = &ks[k];
+    Cutout *c = cutout_find(win, cut->id);
+    if (!c && cut->ib && win->ncutouts < BK_MAX_CUTOUTS) {
+      c = &win->cutouts[win->ncutouts];
+      const bool made = cutout_create(win, c, cut);
+      imb_set_memory_state(cut->ib, made ? BUI_MEMORY_READY : BUI_MEMORY_UNSUPPORTED);
+      if (!made) {
+        win->full = 1;
+        win->render_pending = 1;
+        continue;
+      }
+      win->ncutouts++;
+    }
+    if (!c || cut->memory < 0 || cut->memory >= c->count) {
+      continue;
+    }
+    if (memcmp(c->box, cut->box, sizeof(c->box)) || memcmp(c->dst, cut->dst, sizeof(c->dst)) ||
+        memcmp(c->src, cut->src, sizeof(c->src)))
+    {
+      if (!cutout_place(win, c, cut)) {
+        wl_surface_attach(c->surface, NULL, 0, 0);
+        wl_surface_commit(c->surface);
+        c->attached = -1;
+        memset(c->box, 0, sizeof(c->box));
+        continue;
+      }
+    }
+    cutout_show(c, cut);
+  }
+#  endif
+}
+
+static bool cutout_alpha(BKWindow *win)
+{
+  const bool want = win->transparent || win->ctx->ncutouts > 0;
+  win->ctx->cutout_alpha = want && !win->transparent;
+  if (want == (BUI_raster_alpha(win->raster) != 0)) {
+    return false;
+  }
+  BUI_raster_set_alpha(win->raster, want);
+  buf_destroy(&win->bufs[0]);
+  buf_destroy(&win->bufs[1]);
+  return true;
+}
+
 static void frame_done(void *data, struct wl_callback *cb, uint32_t time)
 {
   BKWindow *win = (BKWindow *)data;
@@ -326,6 +711,9 @@ static void present(BKWindow *win, Buf *b, int all)
   const int(*rects)[4] = NULL;
   const int n = all ? 0 : BUI_raster_damage(win->raster, &rects);
   const bool damaged_all = all || n > MAX_RECTS;
+  if (!damaged_all && n == 0) {
+    return;
+  }
   /* this buffer holds the frame before the last: it needs that frame's damage too */
   if (damaged_all || !b->valid || win->last_full) {
     memcpy(b->data, px, (size_t)w * (size_t)h * 4);
@@ -371,13 +759,22 @@ static void do_render(BKWindow *win)
   const int w = BK_MAX(1, win->w), h = BK_MAX(1, win->h);
   Buf *b = buf_acquire(win, w, h);
   if (!b) {
+    if (!BK_needs_render(win->ctx)) {
+      cutouts_sync(win);
+    }
     return; /* both buffers are with the compositor: the release asks for the render again */
   }
   const int resized = BUI_raster_width(win->raster) != w || BUI_raster_height(win->raster) != h;
-  const int full = win->full || resized;
+  int full = win->full || resized;
   win->full = 0;
-  const int regions = BK_render(win->ctx, win->raster, w, h, full);
-  if (regions || full) {
+  int regions = BK_render(win->ctx, win->raster, w, h, full);
+  if (cutout_alpha(win)) {
+    b = buf_acquire(win, w, h);
+    full = 1;
+    regions = BK_render(win->ctx, win->raster, w, h, full);
+  }
+  cutouts_sync(win);
+  if (b && (regions || full)) {
     present(win, b, full);
     win->frames++;
   }
@@ -419,6 +816,7 @@ static void apply_scale(BKWindow *win, int bscale)
   win->bscale = BK_MAX(1, bscale);
   win->ui_scale = env ? (float)atof(env) : (float)win->bscale;
   BK_set_scale(win->ui_scale);
+  bk_cutout_enable(win->ctx, cutouts_available() ? win->bscale : 0);
   win->w = win->lw * win->bscale;
   win->h = win->lh * win->bscale;
   win->full = 1;
@@ -919,6 +1317,24 @@ static void registry_global(void *d, struct wl_registry *reg, uint32_t name, con
   else if (!strcmp(iface, wl_shm_interface.name)) {
     g.shm = wl_registry_bind(reg, name, &wl_shm_interface, 1);
   }
+  else if (!strcmp(iface, wl_subcompositor_interface.name)) {
+    g.subcompositor = wl_registry_bind(reg, name, &wl_subcompositor_interface, 1);
+  }
+#  ifdef BUI_WL_DMABUF
+  else if (!strcmp(iface, wp_viewporter_interface.name)) {
+    g.viewporter = wl_registry_bind(reg, name, &wp_viewporter_interface, 1);
+  }
+  else if (!strcmp(iface, zwp_linux_dmabuf_v1_interface.name) && version >= 3) {
+    g.dmabuf = wl_registry_bind(reg, name, &zwp_linux_dmabuf_v1_interface, BK_MIN(version, 4u));
+    if (version >= 4) {
+      g.dmabuf_feedback = zwp_linux_dmabuf_v1_get_default_feedback(g.dmabuf);
+      zwp_linux_dmabuf_feedback_v1_add_listener(g.dmabuf_feedback, &feedback_listener, NULL);
+    }
+    else {
+      zwp_linux_dmabuf_v1_add_listener(g.dmabuf, &dmabuf_listener, NULL);
+    }
+  }
+#  endif
   else if (!strcmp(iface, xdg_wm_base_interface.name)) {
     g.wm_base = wl_registry_bind(reg, name, &xdg_wm_base_interface, 1);
     xdg_wm_base_add_listener(g.wm_base, &wm_base_listener, NULL);
@@ -987,6 +1403,12 @@ static void fill_listeners(void)
   fill_noop(&xdg_surface_listener, sizeof(xdg_surface_listener));
   fill_noop(&toplevel_listener, sizeof(toplevel_listener));
   fill_noop(&surface_listener, sizeof(surface_listener));
+#  ifdef BUI_WL_DMABUF
+  fill_noop(&feedback_listener, sizeof(feedback_listener));
+  fill_noop(&dmabuf_listener, sizeof(dmabuf_listener));
+  fill_noop(&params_listener, sizeof(params_listener));
+  fill_noop(&cutout_buffer_listener, sizeof(cutout_buffer_listener));
+#  endif
 }
 
 static int g_connect = 0; /* 1 the registry was asked for, -1 failed */
@@ -1174,6 +1596,7 @@ static void close_window(BKWindow *win)
     g.repeat_key = 0;
   }
   role_destroy(win);
+  cutouts_clear(win);
   wl_surface_destroy(win->surface);
   buf_destroy(&win->bufs[0]);
   buf_destroy(&win->bufs[1]);
@@ -1422,6 +1845,8 @@ void bk_wl_window_free(BKWindow *win)
     }
   }
   if (win->ctx) {
+    bk_cutout_enable(win->ctx, 0);
+    win->ctx->cutout_alpha = false;
     BK_context_set_host(win->ctx, &win->prev);
   }
   BUI_raster_free(win->raster);
@@ -1567,6 +1992,8 @@ void bk_wl_window_wm(BKWindow *win, const char *key, double a, double b)
     /* a wl_surface keeps its first role: a new role needs a new surface */
     const int shown = !win->hidden;
     set_hidden(win, 1);
+    cutouts_clear(win);
+    win->full = 1;
     wl_surface_destroy(win->surface);
     surface_create(win);
     win->layer = BK_CLAMP((int)a, -1, 3);
@@ -1589,10 +2016,9 @@ void bk_wl_window_wm(BKWindow *win, const char *key, double a, double b)
       set_frame(win);
     }
   }
-  else if (!strcmp(key, "transparent") && (a != 0) != BUI_raster_alpha(win->raster)) {
-    BUI_raster_set_alpha(win->raster, a != 0);
-    buf_destroy(&win->bufs[0]); /* new buffers in the other format */
-    buf_destroy(&win->bufs[1]);
+  else if (!strcmp(key, "transparent") && (a != 0) != win->transparent) {
+    win->transparent = a != 0;
+    cutout_alpha(win); /* new buffers in the other format */
     win->full = 1;
     win->render_pending = 1;
   }

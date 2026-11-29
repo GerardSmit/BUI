@@ -603,6 +603,11 @@ struct BKContext {
   BKKeyBinding keys[BK_MAX_KEYS];
   int nkeys;
   BuiRaster *raster; /* last rendered frame (eyedropper sampling) */
+  /* DMA_BUF images the host shows itself (image.h): on its grid (0: none), and whether
+   * the frame keeps alpha only for them (the window stays opaque) */
+  BKCutout cutouts[BK_MAX_CUTOUTS];
+  int ncutouts, cutout_grid;
+  bool cutout_alpha;
   /* undo */
   BKUndo undo[BK_MAX_UNDO];
   int nundo, undo_pos, interaction, in_input, in_undo;

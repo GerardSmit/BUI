@@ -184,6 +184,22 @@ pub struct BKImBufMemoryFd {
     pub allocation_size: u64,
 }
 
+/// One plane of the DMA_BUFs of an image (`BK_imbuf_from_dmabufs`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct BKImBufDmaBufPlane {
+    pub offset: u64,
+    pub stride: u64,
+}
+
+/// A DMA_BUF format the compositor takes (`BK_dmabuf_feedback`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct BKDmaBufFormat {
+    pub fourcc: u32,
+    pub modifier: u64,
+}
+
 /// CSS object-fit (`BK_FIT_*`).
 pub const BK_FIT_FILL: c_int = 0;
 pub const BK_FIT_CONTAIN: c_int = 1;
@@ -281,6 +297,10 @@ unsafe extern "C" {
     pub fn BK_imbuf_show_memory(ib: *mut BKImBuf, index: c_int) -> c_int;
     pub fn BK_imbuf_memory_state(ib: *const BKImBuf) -> c_int;
     pub fn BK_imbuf_memory_changed(ib: *mut BKImBuf);
+    pub fn BK_imbuf_from_dmabufs(fds: *const c_int, count: c_int, planes: *const BKImBufDmaBufPlane,
+                                 nplanes: c_int, fourcc: u32, modifier: u64, w: c_int, h: c_int) -> *mut BKImBuf;
+    pub fn BK_imbuf_take_released(ib: *mut BKImBuf, r_indices: *mut c_int, max: c_int) -> c_int;
+    pub fn BK_dmabuf_feedback(r_main_device: *mut u64, r_formats: *mut *const BKDmaBufFormat) -> c_int;
     pub fn BK_imbuf_free(ib: *mut BKImBuf);
     pub fn BK_imbuf_size(ib: *const BKImBuf, r_w: *mut c_int, r_h: *mut c_int) -> c_int;
     pub fn BK_imbuf_pixels(ib: *const BKImBuf, frame: c_int) -> *const u32;

@@ -158,13 +158,21 @@ enum {
 };
 /* One w x h image in device memory exported as an opaque fd (Vulkan's
  * VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD: VK_FORMAT_R8G8B8A8_UNORM, optimal
- * tiling, one mip, rows top-down), for GL_EXT_memory_object_fd. */
+ * tiling, one mip, rows top-down), for GL_EXT_memory_object_fd; or, with a
+ * nonzero `fourcc`, a DMA_BUF (DRM fourcc and format modifier, every plane in
+ * the one fd) that a compositor shows (linux-dmabuf) and no renderer here
+ * imports. */
+#define BUI_DMABUF_MAX_PLANES 4
 typedef struct BuiPixmapMemory {
   int fd; /* stays the owner's: each import duplicates it */
   int dedicated; /* the allocation is dedicated to the image */
   uint64_t allocation_size;
   uint8_t device_uuid[16]; /* the exporting device: only that device can import */
   int state; /* BUI_MEMORY_*, from the raster that drew it last */
+  uint32_t fourcc; /* DRM_FORMAT_*: a DMA_BUF; 0 an opaque fd */
+  uint64_t modifier;
+  int planes;
+  uint32_t offset[BUI_DMABUF_MAX_PLANES], stride[BUI_DMABUF_MAX_PLANES];
 } BuiPixmapMemory;
 enum {
   BUI_MEMORY_UNSUPPORTED = -1, /* the software raster, or a GPU that can't import it */
@@ -194,6 +202,9 @@ void BUI_raster_image(BuiRaster *r,
  * free their copy (images too big for the atlas keep a texture of their own).
  * Any thread. The kit calls it when it frees a decoded image. */
 void BUI_image_forget(uint64_t key);
+/* Whether a GPU renderer may still read the texture of stream `stream`: a
+ * frame that sampled it is not known to have finished on the GPU (UI thread). */
+int BUI_image_in_use(uint64_t stream);
 /* Image textures of their own (bigger than the atlas, streams) the GPU
  * renderers made, and stream frames they updated into one in place, since start. */
 void BUI_image_texture_counts(int *r_made, int *r_updated);
