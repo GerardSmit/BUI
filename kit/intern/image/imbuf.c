@@ -659,11 +659,17 @@ BKImBuf *BK_imbuf_from_dmabufs(const int *fds, int count, const BKImBufDmaBufPla
 BKImBuf *BK_imbuf_from_win32_names(const char *const *names, int count, int w, int h,
                                    const uint8_t luid[8])
 {
-  bool valid = names && luid;
-  for (int i = 0; valid && i < count; i++) {
-    valid = names[i] && names[i][0] && strlen(names[i]) < sizeof(((BuiPixmapMemory *)0)->win32_name);
+  if (!names || !luid || count <= 0 || count > BK_IMB_MAX_MEMORIES) {
+    return NULL;
   }
-  BKImBuf *ib = valid ? imb_alloc_memories(count, w, h) : NULL;
+  size_t len[BK_IMB_MAX_MEMORIES];
+  for (int i = 0; i < count; i++) {
+    len[i] = names[i] ? strlen(names[i]) : 0;
+    if (len[i] == 0 || len[i] >= sizeof(((BuiPixmapMemory *)0)->win32_name)) {
+      return NULL;
+    }
+  }
+  BKImBuf *ib = imb_alloc_memories(count, w, h);
   if (!ib) {
     return NULL;
   }
@@ -672,7 +678,8 @@ BKImBuf *BK_imbuf_from_win32_names(const char *const *names, int count, int w, i
     m[i].fd = -1;
     m[i].dedicated = 1;
     m[i].allocation_size = (uint64_t)w * (uint64_t)h * 4;
-    strcpy(m[i].win32_name, names[i]);
+    memcpy(m[i].win32_name, names[i], len[i]);
+    m[i].win32_name[len[i]] = '\0';
     memcpy(m[i].luid, luid, sizeof(m[i].luid));
   }
   BK_imbuf_show_memory(ib, 0);
