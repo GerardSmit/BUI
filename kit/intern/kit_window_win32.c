@@ -43,6 +43,7 @@ struct BKWindow {
   HWND hwnd;
   /* "confine": the client rectangle the pointer is held in while the window is active (0 x 0: none) */
   int confine_x, confine_y, confine_w, confine_h;
+  int confine_held;
   BKContext *ctx;
   BKHost prev; /* the host's own callbacks (emit) */
   BuiRaster *raster;
@@ -291,14 +292,17 @@ static HCURSOR cursor_handle(int c)
 /* Holds the pointer in the confine rectangle (screen coordinates), or lets it go. */
 static void apply_confine(BKWindow *win, int active)
 {
-  if (!active || win->confine_w <= 0 || win->confine_h <= 0 || !win->hwnd) {
-    ClipCursor(NULL);
+  if (!active || win->confine_w <= 0 || win->confine_h <= 0 || !win->hwnd || IsIconic(win->hwnd)) {
+    if (win->confine_held) {
+      ClipCursor(NULL);
+      win->confine_held = 0;
+    }
     return;
   }
   POINT o = {win->confine_x, win->confine_y};
   ClientToScreen(win->hwnd, &o);
   const RECT r = {o.x, o.y, o.x + win->confine_w, o.y + win->confine_h};
-  ClipCursor(&r);
+  win->confine_held = ClipCursor(&r) != 0;
 }
 
 static void host_set_cursor(void *data, int cursor)
@@ -691,8 +695,16 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
       }
       return 1;
     case WM_SIZE:
+      if (GetActiveWindow() == hwnd) {
+        apply_confine(win, 1);
+      }
       host_request(win);
       return 0;
+    case WM_MOVE:
+      if (GetActiveWindow() == hwnd) {
+        apply_confine(win, 1);
+      }
+      break;
     case WM_DPICHANGED: {
       win->scale = HIWORD(wp) / 96.0f;
       if (!getenv("BUI_UI_SCALE")) {
@@ -926,9 +938,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
       DestroyWindow(hwnd);
       return 0;
     case WM_DESTROY:
-      if (win->confine_w > 0) {
-        ClipCursor(NULL);
-      }
+      apply_confine(win, 0);
       win->hwnd = NULL;
       if (--g_open <= 0) {
         wake_loop();
