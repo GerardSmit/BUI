@@ -154,7 +154,7 @@ struct BuiGpu {
   ID3D11InputLayout *il_quad, *il_tri, *il_mesh;
   ID3D11Buffer *cb, *ib, *tb, *mvb, *mib;
   UINT ib_cap, tb_cap, mvb_cap, mib_cap; /* in elements */
-  ID3D11BlendState *blend;
+  ID3D11BlendState *blend, *blend_rgb, *blend_alpha;
   ID3D11RasterizerState *rs, *rs_scissor;
   ID3D11SamplerState *smp_linear, *smp_point;
   ID3D11Texture2D *white_tex; /* 1x1 white: meshes without a texture */
@@ -410,6 +410,17 @@ static int device_init(BuiGpu *g)
   if (FAILED(ID3D11Device_CreateBlendState(d, &bl, &g->blend))) {
     return fail("blend state", 0);
   }
+  bl.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALPHA;
+  if (FAILED(ID3D11Device_CreateBlendState(d, &bl, &g->blend_alpha))) {
+    return fail("blend state", 0);
+  }
+  bl.RenderTarget[0].DestBlend = D3D11_BLEND_INV_BLEND_FACTOR;
+  bl.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED |
+                                             D3D11_COLOR_WRITE_ENABLE_GREEN |
+                                             D3D11_COLOR_WRITE_ENABLE_BLUE;
+  if (FAILED(ID3D11Device_CreateBlendState(d, &bl, &g->blend_rgb))) {
+    return fail("blend state", 0);
+  }
   D3D11_RASTERIZER_DESC rd = {0};
   rd.FillMode = D3D11_FILL_SOLID;
   rd.CullMode = D3D11_CULL_NONE;
@@ -558,6 +569,8 @@ void bui_gpu_free(BuiGpu *g)
   REL(g->target);
   REL(g->rs);
   REL(g->blend);
+  REL(g->blend_rgb);
+  REL(g->blend_alpha);
   REL(g->cb);
   REL(g->ib);
   REL(g->tb);
@@ -1601,6 +1614,78 @@ static void upload(BuiGpu *g, ID3D11Buffer *buf, const void *data, size_t bytes)
   }
 }
 
+static int opaque_batch(const BuiGpu *g, const Batch *b)
+{
+  return b->tri == 0 && b->img > 0 && g->big[b->img - 1].srv &&
+         g->big[b->img - 1].format == BUI_PIXMAP_MEMORY_FD;
+}
+
+static int opaque_alphas(BuiGpu *g)
+{
+  int need = g->n_inst;
+  for (int i = 0; i < g->n_b; i++) {
+    const Batch *b = &g->b[i];
+    for (int k = b->first; opaque_batch(g, b) && k < b->first + b->count; k++) {
+      need += (int)g->inst[k].p[0] == BG_IMAGE;
+    }
+  }
+  if (need == g->n_inst) {
+    return 0;
+  }
+  if (!grow((void **)&g->inst, &g->cap_inst, need, sizeof(BuiGpuInst))) {
+    return -1;
+  }
+  int at = g->n_inst;
+  for (int i = 0; i < g->n_b; i++) {
+    const Batch *b = &g->b[i];
+    for (int k = b->first; opaque_batch(g, b) && k < b->first + b->count; k++) {
+      const BuiGpuInst *im = &g->inst[k];
+      if ((int)im->p[0] != BG_IMAGE) {
+        continue;
+      }
+      BuiGpuInst *in = &g->inst[at++];
+      memset(in, 0, sizeof(*in));
+      memcpy(in->bounds, im->bounds, sizeof(in->bounds));
+      in->rect[0] = im->bounds[0];
+      in->rect[1] = im->bounds[1];
+      in->rect[2] = im->bounds[2] - im->bounds[0];
+      in->rect[3] = im->bounds[3] - im->bounds[1];
+      in->c0[3] = im->p[1];
+      in->p[0] = (float)BG_RECT;
+    }
+  }
+  return need - g->n_inst;
+}
+
+static void draw_opaque(BuiGpu *g, const Batch *b, int *alpha_at)
+{
+  ID3D11DeviceContext *c = g->ctx;
+  const float bf0[4] = {0, 0, 0, 0};
+  const int end = b->first + b->count;
+  int run = b->first;
+  for (int k = b->first; k < end; k++) {
+    if ((int)g->inst[k].p[0] != BG_IMAGE) {
+      continue;
+    }
+    if (k > run) {
+      ID3D11DeviceContext_DrawInstanced(c, 4, (UINT)(k - run), 0, (UINT)run);
+    }
+    const float a = g->inst[k].p[1];
+    const float bf[4] = {a, a, a, a};
+    ID3D11DeviceContext_OMSetBlendState(c, g->blend_rgb, bf, 0xffffffffu);
+    ID3D11DeviceContext_DrawInstanced(c, 4, 1, 0, (UINT)k);
+    if (*alpha_at >= 0) {
+      ID3D11DeviceContext_OMSetBlendState(c, g->blend_alpha, bf0, 0xffffffffu);
+      ID3D11DeviceContext_DrawInstanced(c, 4, 1, 0, (UINT)(*alpha_at)++);
+    }
+    ID3D11DeviceContext_OMSetBlendState(c, g->blend, bf0, 0xffffffffu);
+    run = k + 1;
+  }
+  if (end > run) {
+    ID3D11DeviceContext_DrawInstanced(c, 4, (UINT)(end - run), 0, (UINT)run);
+  }
+}
+
 static void flush(BuiGpu *g)
 {
   if (g->n_b == 0) {
@@ -1611,10 +1696,13 @@ static void flush(BuiGpu *g)
     return;
   }
   ID3D11DeviceContext *c = g->ctx;
-  if (g->n_inst && ensure_buffer(g, &g->ib, &g->ib_cap, (UINT)g->n_inst, sizeof(BuiGpuInst),
-                                 D3D11_BIND_VERTEX_BUFFER))
+  const int alphas = opaque_alphas(g);
+  int alpha_at = alphas >= 0 ? g->n_inst : -1;
+  const int n_up = g->n_inst + (alphas > 0 ? alphas : 0);
+  if (n_up && ensure_buffer(g, &g->ib, &g->ib_cap, (UINT)n_up, sizeof(BuiGpuInst),
+                            D3D11_BIND_VERTEX_BUFFER))
   {
-    upload(g, g->ib, g->inst, sizeof(BuiGpuInst) * (size_t)g->n_inst);
+    upload(g, g->ib, g->inst, sizeof(BuiGpuInst) * (size_t)n_up);
   }
   if (g->n_tv &&
       ensure_buffer(g, &g->tb, &g->tb_cap, (UINT)g->n_tv, sizeof(TriV), D3D11_BIND_VERTEX_BUFFER))
@@ -1700,7 +1788,12 @@ static void flush(BuiGpu *g)
         ID3D11DeviceContext_PSSetShaderResources(c, 1, 1, &t1);
         ID3D11DeviceContext_PSSetShaderResources(c, 5, 1, &t5);
       }
-      ID3D11DeviceContext_DrawInstanced(c, 4, (UINT)b->count, 0, (UINT)b->first);
+      if (opaque_batch(g, b)) {
+        draw_opaque(g, b, &alpha_at);
+      }
+      else {
+        ID3D11DeviceContext_DrawInstanced(c, 4, (UINT)b->count, 0, (UINT)b->first);
+      }
     }
     else {
       ID3D11DeviceContext_Draw(c, (UINT)b->count, (UINT)b->first);
