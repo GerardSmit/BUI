@@ -173,6 +173,10 @@ typedef struct BuiPixmapMemory {
   uint64_t modifier;
   int planes;
   uint32_t offset[BUI_DMABUF_MAX_PLANES], stride[BUI_DMABUF_MAX_PLANES];
+  /* Windows: a named shared Direct3D 11 texture (DXGI_FORMAT_R8G8B8A8_UNORM,
+   * opened with OpenSharedResourceByName) on the adapter `luid`; `fd` is -1. */
+  char win32_name[64];
+  uint8_t luid[8];
 } BuiPixmapMemory;
 enum {
   BUI_MEMORY_UNSUPPORTED = -1, /* the software raster, or a GPU that can't import it */

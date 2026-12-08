@@ -149,7 +149,9 @@ void BK_imbuf_free(BKImBuf *ib)
   const BuiPixmapMemory *memories = imb_memories(ib);
   if (memories) {
     for (int i = 0; i < ib->memories; i++) {
-      close(memories[i].fd); /* what the GPU imported is its own duplicate */
+      if (memories[i].fd >= 0) {
+        close(memories[i].fd); /* what the GPU imported is its own duplicate */
+      }
       BUI_image_forget(imb_memory_streams(ib)[i]);
     }
   }
@@ -649,6 +651,29 @@ BKImBuf *BK_imbuf_from_dmabufs(const int *fds, int count, const BKImBufDmaBufPla
       m[i].offset[p] = (uint32_t)planes[p].offset;
       m[i].stride[p] = (uint32_t)planes[p].stride;
     }
+  }
+  BK_imbuf_show_memory(ib, 0);
+  return ib;
+}
+
+BKImBuf *BK_imbuf_from_win32_names(const char *const *names, int count, int w, int h,
+                                   const uint8_t luid[8])
+{
+  bool valid = names && luid;
+  for (int i = 0; valid && i < count; i++) {
+    valid = names[i] && names[i][0] && strlen(names[i]) < sizeof(((BuiPixmapMemory *)0)->win32_name);
+  }
+  BKImBuf *ib = valid ? imb_alloc_memories(count, w, h) : NULL;
+  if (!ib) {
+    return NULL;
+  }
+  BuiPixmapMemory *m = imb_memories(ib);
+  for (int i = 0; i < count; i++) {
+    m[i].fd = -1;
+    m[i].dedicated = 1;
+    m[i].allocation_size = (uint64_t)w * (uint64_t)h * 4;
+    strcpy(m[i].win32_name, names[i]);
+    memcpy(m[i].luid, luid, sizeof(m[i].luid));
   }
   BK_imbuf_show_memory(ib, 0);
   return ib;

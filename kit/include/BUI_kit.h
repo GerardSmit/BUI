@@ -404,6 +404,16 @@ typedef struct BKImBufMemoryFd {
 } BKImBufMemoryFd;
 BKImBuf *BK_imbuf_from_memory_fds(const BKImBufMemoryFd *memories, int count, int w, int h,
                                   const uint8_t device_uuid[16]);
+/* Windows: one image over several named shared Direct3D 11 textures
+ * (IDXGIResource1::CreateSharedHandle with a name; DXGI_FORMAT_R8G8B8A8_UNORM,
+ * sRGB-encoded straight RGBA, top row first, drawn opaque) on the adapter
+ * `luid` (DXGI_ADAPTER_DESC1::AdapterLuid). The Direct3D 11 renderer opens each
+ * by name at its first draw and samples it where it is. Synchronization and
+ * BK_imbuf_show_memory / BK_imbuf_take_released are as for
+ * BK_imbuf_from_memory_fds. NULL for none, more than 16, or a name of 64 bytes
+ * or more. */
+BKImBuf *BK_imbuf_from_win32_names(const char *const *names, int count, int w, int h,
+                                   const uint8_t luid[8]);
 /* Draws memory `index` from now on, as new pixels (BK_imbuf_memory_changed
  * is implied). 0, nothing changed, for an index it doesn't have. */
 int BK_imbuf_show_memory(BKImBuf *ib, int index);

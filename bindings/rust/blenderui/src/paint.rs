@@ -124,6 +124,24 @@ impl Image {
         Self::wrap(unsafe { sys::BK_imbuf_from_memory_fds(memories.as_ptr(), count, w, h, device_uuid.as_ptr()) })
     }
 
+    /// Windows: one image over several named shared Direct3D 11 textures
+    /// (`IDXGIResource1::CreateSharedHandle` with a name;
+    /// `DXGI_FORMAT_R8G8B8A8_UNORM`, sRGB-encoded straight RGBA, top row first,
+    /// drawn opaque) on the adapter `luid` (`DXGI_ADAPTER_DESC1::AdapterLuid`,
+    /// or Vulkan's `VkPhysicalDeviceIDProperties::deviceLUID`). A Direct3D 11
+    /// window opens each at its first draw and samples it where it is;
+    /// otherwise as [`Image::from_memory_fds`]. `None` for no name, more than
+    /// 16, or a name of 64 bytes or more.
+    #[must_use]
+    pub fn from_win32_names(names: &[String], width: u32, height: u32, luid: [u8; 8]) -> Option<Self> {
+        let (w, h) = (i32::try_from(width).ok()?, i32::try_from(height).ok()?);
+        let count = i32::try_from(names.len()).ok()?;
+        let names: Vec<std::ffi::CString> = names.iter().map(|n| std::ffi::CString::new(n.as_str()).ok()).collect::<Option<_>>()?;
+        let ptrs: Vec<*const std::ffi::c_char> = names.iter().map(|n| n.as_ptr()).collect();
+        // SAFETY: the kit copies every name and the LUID.
+        Self::wrap(unsafe { sys::BK_imbuf_from_win32_names(ptrs.as_ptr(), count, w, h, luid.as_ptr()) })
+    }
+
     /// Draw memory `index` of [`Image::from_memory_fds`] from now on (UI
     /// thread), once its frame is written: the next
     /// [`crate::Window::repaint`] redraws where the image shows. `false`,

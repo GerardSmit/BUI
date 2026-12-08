@@ -294,6 +294,8 @@ unsafe extern "C" {
                                    device_uuid: *const u8) -> *mut BKImBuf;
     pub fn BK_imbuf_from_memory_fds(memories: *const BKImBufMemoryFd, count: c_int, w: c_int, h: c_int,
                                     device_uuid: *const u8) -> *mut BKImBuf;
+    pub fn BK_imbuf_from_win32_names(names: *const *const c_char, count: c_int, w: c_int, h: c_int,
+                                     luid: *const u8) -> *mut BKImBuf;
     pub fn BK_imbuf_show_memory(ib: *mut BKImBuf, index: c_int) -> c_int;
     pub fn BK_imbuf_memory_state(ib: *const BKImBuf) -> c_int;
     pub fn BK_imbuf_memory_changed(ib: *mut BKImBuf);

@@ -42,6 +42,8 @@ static const GUID k_IID_ID3D11Texture2D = {
     0x6f15aaf2, 0xd208, 0x4e89, {0x9a, 0xb4, 0x48, 0x95, 0x35, 0xd3, 0x4f, 0x9c}};
 static const GUID k_IID_ID3D11DeviceContext1 = {
     0xbb2c6faa, 0xb5fb, 0x4082, {0x8e, 0x6b, 0x38, 0x8b, 0x8c, 0xfa, 0x90, 0xe1}};
+static const GUID k_IID_ID3D11Device1 = {
+    0xa04bfb29, 0x08ef, 0x43d6, {0xa4, 0x9c, 0xa9, 0xbd, 0xbd, 0xcb, 0xe6, 0x86}};
 
 #  define REL(p) \
     do { \
@@ -194,7 +196,17 @@ struct BuiGpu {
 
   RECT dmg[16];
   int n_dmg, dmg_full;
+
+  /* BUI_PIXMAP_MEMORY_FD images opened by name: the adapter they must be on, and an event query
+   * per frame that drew one, so BUI_image_in_use knows when the GPU stopped sampling them. */
+  uint8_t luid[8];
+  ID3D11Device1 *dev1;
+  ID3D11Query *fence;
+  unsigned fence_frame, done_frame;
+  BuiGpu *next_gpu;
 };
+
+static BuiGpu *g_gpus = NULL;
 
 static int atlas_create(BuiGpu *g, Atlas *a, int size, int bpp)
 {
@@ -331,8 +343,15 @@ static int device_init(BuiGpu *g)
     REL(xd);
     return fail("DXGI factory", 0);
   }
+  DXGI_ADAPTER_DESC adesc;
+  if (SUCCEEDED(IDXGIAdapter_GetDesc(ad, &adesc))) {
+    memcpy(g->luid, &adesc.AdapterLuid, sizeof(g->luid));
+  }
   REL(ad);
   REL(xd);
+  if (FAILED(ID3D11Device_QueryInterface(g->dev, &k_IID_ID3D11Device1, (void **)&g->dev1))) {
+    g->dev1 = NULL; /* before Windows 8: shared textures can't be opened by name */
+  }
 
   ID3D11Device *d = g->dev;
   if (FAILED(ID3D11Device_CreateVertexShader(d, g_vs_quad, sizeof(g_vs_quad), NULL, &g->vs_quad)) ||
@@ -463,6 +482,8 @@ BuiGpu *bui_gpu_create(void *hwnd, int alpha)
     bui_gpu_free(g);
     return NULL;
   }
+  g->next_gpu = g_gpus;
+  g_gpus = g;
   return g;
 }
 
@@ -489,6 +510,14 @@ void bui_gpu_free(BuiGpu *g)
     WaitForSingleObject(g->thread, INFINITE);
     CloseHandle(g->thread);
   }
+  for (BuiGpu **at = &g_gpus; *at; at = &(*at)->next_gpu) {
+    if (*at == g) {
+      *at = g->next_gpu;
+      break;
+    }
+  }
+  REL(g->fence);
+  REL(g->dev1);
   if (g->ctx) {
     ID3D11DeviceContext_ClearState(g->ctx);
   }
@@ -1214,7 +1243,98 @@ int bui_gpu_image(BuiGpu *g, uint64_t key, const uint32_t *argb, int w, int h, i
 
 static size_t big_size(int format, int w, int h)
 {
+  if (format == BUI_PIXMAP_MEMORY_FD) {
+    return 0; /* the exporter's memory */
+  }
   return format == BUI_PIXMAP_ARGB ? (size_t)w * h * 4 : (size_t)w * h * 3 / 2;
+}
+
+/* Slot `t`'s texture as the exporter's named shared texture, opened where it is: nothing is
+ * copied, now or when the exporter writes. 0 when this device can't open it. */
+static int big_open(BuiGpu *g, BigTex *t, const BuiPixmapMemory *m)
+{
+  if (!g->dev1 || !m->win32_name[0] || memcmp(m->luid, g->luid, sizeof(g->luid)) != 0) {
+    return 0;
+  }
+  WCHAR name[64];
+  if (!MultiByteToWideChar(CP_UTF8, 0, m->win32_name, -1, name, 64)) {
+    return 0;
+  }
+  if (FAILED(ID3D11Device1_OpenSharedResourceByName(g->dev1, name, DXGI_SHARED_RESOURCE_READ,
+                                                    &k_IID_ID3D11Texture2D, (void **)&t->tex)))
+  {
+    t->tex = NULL;
+    return 0;
+  }
+  D3D11_TEXTURE2D_DESC td;
+  ID3D11Texture2D_GetDesc(t->tex, &td);
+  if ((int)td.Width != t->w || (int)td.Height != t->h || td.Format != DXGI_FORMAT_R8G8B8A8_UNORM ||
+      FAILED(ID3D11Device_CreateShaderResourceView(g->dev, (ID3D11Resource *)t->tex, NULL, &t->srv)))
+  {
+    REL(t->tex);
+    return 0;
+  }
+  return 1;
+}
+
+int BUI_image_in_use(uint64_t stream)
+{
+  for (BuiGpu *g = g_gpus; g; g = g->next_gpu) {
+    /* asked between redraws (a release poll): the frames already drawn may have finished since.
+     * Flushing is allowed: with no redraw coming (view hidden, window inactive) the query's End
+     * would otherwise never reach the GPU and the frame would stay in use forever. */
+    if (g->fence && g->ctx && (int)(g->fence_frame - g->done_frame) > 0) {
+      BOOL done = FALSE;
+      if (ID3D11DeviceContext_GetData(g->ctx, (ID3D11Asynchronous *)g->fence, &done, sizeof(done), 0) ==
+          S_OK)
+      {
+        g->done_frame = g->fence_frame;
+      }
+    }
+    for (int i = 0; i < BIG_MAX; i++) {
+      const BigTex *t = &g->big[i];
+      if (t->key && t->format == BUI_PIXMAP_MEMORY_FD && t->base == stream &&
+          (int)(t->used - g->done_frame) > 0)
+      {
+        return 1;
+      }
+    }
+  }
+  return 0;
+}
+
+/* After a frame's draws: which frame the GPU finished last, from an event query. */
+static void fence_poll(BuiGpu *g)
+{
+  if (g->fence && g->fence_frame != g->frame) {
+    BOOL done = FALSE;
+    const HRESULT hr = ID3D11DeviceContext_GetData(g->ctx, (ID3D11Asynchronous *)g->fence, &done,
+                                                   sizeof(done), D3D11_ASYNC_GETDATA_DONOTFLUSH);
+    if (hr == S_FALSE && g->frame - g->fence_frame < BIG_IDLE) {
+      return;
+    }
+    g->done_frame = g->fence_frame;
+  }
+  if (g->fence && g->fence_frame == g->frame) {
+    return;
+  }
+  for (int i = 0; i < BIG_MAX; i++) {
+    if (g->big[i].key && g->big[i].format == BUI_PIXMAP_MEMORY_FD) {
+      if (!g->fence) {
+        const D3D11_QUERY_DESC qd = {D3D11_QUERY_EVENT, 0};
+        if (FAILED(ID3D11Device_CreateQuery(g->dev, &qd, &g->fence))) {
+          g->fence = NULL;
+          g->done_frame = g->frame - 1; /* no query: assume the frame before last is done */
+          return;
+        }
+      }
+      ID3D11DeviceContext_End(g->ctx, (ID3D11Asynchronous *)g->fence);
+      g->fence_frame = g->frame;
+      return;
+    }
+  }
+  REL(g->fence);
+  g->done_frame = g->frame;
 }
 
 static void big_release(BuiGpu *g, BigTex *t)
@@ -1254,6 +1374,9 @@ static int big_plane(BuiGpu *g, DXGI_FORMAT fmt, int w, int h, const void *data,
 /* `px` into slot `t`'s textures: created, or (a stream's next frame) updated in place. */
 static int big_upload(BuiGpu *g, BigTex *t, int create, const uint32_t *px, int stride)
 {
+  if (t->format == BUI_PIXMAP_MEMORY_FD) { /* the exporter's pixels are the texture's */
+    return !create || big_open(g, t, (const BuiPixmapMemory *)px);
+  }
   const int nv12 = t->format != BUI_PIXMAP_ARGB;
   const uint8_t *uv = (const uint8_t *)px + (size_t)t->w * t->h;
   if (!create) {
@@ -1311,8 +1434,8 @@ int bui_gpu_image_tex(BuiGpu *g, uint64_t key, uint64_t base, int stream, int fo
                       const uint32_t *px, int stride, int w, int h)
 {
   if (w <= 0 || h <= 0 || w > bui_gpu_max_texture(g) || h > bui_gpu_max_texture(g) ||
-      format == BUI_PIXMAP_MEMORY_FD) /* an fd: nothing Direct3D imports */
-  {
+      (format == BUI_PIXMAP_MEMORY_FD && !((const BuiPixmapMemory *)px)->win32_name[0]))
+  { /* an fd: nothing Direct3D imports */
     return 0;
   }
   int free_slot = -1, lru = -1;
@@ -1622,6 +1745,7 @@ void bui_gpu_clear(BuiGpu *g, int x, int y, int w, int h)
 int bui_gpu_present(BuiGpu *g, int full)
 {
   flush(g);
+  fence_poll(g);
   if (!g->target || !ensure_swap(g)) {
     g->n_dmg = g->dmg_full = 0;
     return g->target != NULL && !g->alpha; /* no alpha surface: the renderer is given up */
@@ -1872,7 +1996,7 @@ int bui_gpu_read(BuiGpu *g, uint32_t *dst, int w, int h)
 
 #endif /* _WIN32 */
 
-#if !defined(BUI_GPU_GL) || defined(_WIN32)
+#if !defined(BUI_GPU_GL) && !(defined(_WIN32) && defined(BUI_GPU))
 #  include "GPU_raster.h"
 
 int BUI_image_in_use(uint64_t stream)
