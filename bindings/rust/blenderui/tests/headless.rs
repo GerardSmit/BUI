@@ -261,6 +261,33 @@ fn stylesheet_hover_restyles_across_frames() {
     });
 }
 
+struct HidesCursor {
+    hidden: bool,
+}
+
+impl Render for HidesCursor {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let cursor = if self.hidden { "cursor: none" } else { "cursor: crosshair" };
+        body().m_0().child(div().id("view").w(px(80.0)).h(px(40.0)).style(cursor))
+    }
+}
+
+#[test]
+fn a_hovered_element_that_restyles_its_cursor_changes_it_without_the_pointer_leaving() {
+    Application::headless().run(|cx| {
+        let win = open(cx, 100.0, 60.0, HidesCursor { hidden: false });
+        cx.draw(win.id);
+        cx.simulate_mouse_move(win.id, 10.0, 10.0);
+        assert_eq!(cx.window_cursor(win.id), Some(4), "the crosshair over the view");
+        win.update(cx, |v, _, cx| {
+            v.hidden = true;
+            cx.notify();
+        });
+        cx.draw(win.id);
+        assert_eq!(cx.window_cursor(win.id), Some(7), "hidden while the pointer stays over the same element");
+    });
+}
+
 /// A view whose layout changes from state to state.
 struct Morph {
     step: usize,

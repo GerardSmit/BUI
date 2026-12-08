@@ -733,6 +733,13 @@ impl App {
         f.by_key().get(&id_key(id)).map(|&i| f.nodes[i].bounds)
     }
 
+    /// The pointer cursor the window shows (a `BK_CURSOR_*` value: 0 the arrow, 7 hidden), from the
+    /// `cursor` style of the deepest hovered element that sets one.
+    pub fn window_cursor(&mut self, window: WindowId) -> Option<i32> {
+        self.flush();
+        self.window(window).map(|w| w.cursor)
+    }
+
     fn input(&mut self, window: WindowId, f: impl FnOnce(*mut sys::BKContext, f32)) {
         self.flush();
         if let Some(w) = self.window(window) {
@@ -1369,6 +1376,16 @@ impl Window {
 
     fn update_hover(&mut self, app: &mut App, fire: bool) {
         let path = self.path_at(self.pointer.0, self.pointer.1);
+        // cursor of the deepest element that sets one; also under the same elements, whose style
+        // may have changed since (a Game View hiding the cursor while the game locks it)
+        if let Some(f) = &self.frame {
+            let cursor = path.iter().rev()
+                .find_map(|k| f.by_key().get(k).and_then(|&i| self.caches.styles[f.nodes[i].style].cursor)).unwrap_or(0);
+            if cursor != self.cursor {
+                self.cursor = cursor;
+                unsafe { sys::BK_set_num(self.canvas, c"cursor".as_ptr(), cursor as f64) };
+            }
+        }
         let now: std::collections::HashSet<Key> = path.iter().copied().collect();
         if now == self.state.hovered {
             return;
@@ -1379,15 +1396,6 @@ impl Window {
             entered.iter().chain(&left).any(|k| f.by_key().get(k).is_some())
         });
         self.state.hovered = now;
-        // cursor of the deepest element that sets one
-        if let Some(f) = &self.frame {
-            let cursor = path.iter().rev()
-                .find_map(|k| f.by_key().get(k).and_then(|&i| self.caches.styles[f.nodes[i].style].cursor)).unwrap_or(0);
-            if cursor != self.cursor {
-                self.cursor = cursor;
-                unsafe { sys::BK_set_num(self.canvas, c"cursor".as_ptr(), cursor as f64) };
-            }
-        }
         if fire {
             // hover listeners don't bubble: each element hears its own enter / leave
             for (keys, on) in [(left, false), (entered, true)] {
