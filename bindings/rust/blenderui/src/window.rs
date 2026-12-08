@@ -1190,6 +1190,10 @@ impl Window {
         }
     }
 
+    pub fn can_hold_pointer(&self) -> bool {
+        cfg!(windows) && self.native.is_some()
+    }
+
     /// Moves the pointer to `at` (logical pixels in this window). Windows only.
     pub fn warp_pointer(&mut self, at: crate::geometry::Point<Pixels>) {
         let Some(n) = self.native else { return };
