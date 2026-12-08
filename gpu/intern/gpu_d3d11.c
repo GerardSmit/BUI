@@ -107,6 +107,7 @@ typedef struct Batch {
 #  define BIG_MAX 32
 #  define BIG_BUDGET ((size_t)256 << 20) /* bytes of big-image textures kept */
 #  define BIG_IDLE 120                   /* frames unused before one is freed */
+#  define FENCES 4
 typedef struct BigTex {
   uint64_t key, base; /* 0 = empty */
   int w, h;
@@ -201,8 +202,9 @@ struct BuiGpu {
    * per frame that drew one, so BUI_image_in_use knows when the GPU stopped sampling them. */
   uint8_t luid[8];
   ID3D11Device1 *dev1;
-  ID3D11Query *fence;
-  unsigned fence_frame, done_frame;
+  ID3D11Query *fence[FENCES];
+  unsigned fence_frame[FENCES], done_frame;
+  int fence_busy[FENCES];
   BuiGpu *next_gpu;
 };
 
@@ -516,7 +518,9 @@ void bui_gpu_free(BuiGpu *g)
       break;
     }
   }
-  REL(g->fence);
+  for (int i = 0; i < FENCES; i++) {
+    REL(g->fence[i]);
+  }
   REL(g->dev1);
   if (g->ctx) {
     ID3D11DeviceContext_ClearState(g->ctx);
@@ -1277,20 +1281,36 @@ static int big_open(BuiGpu *g, BigTex *t, const BuiPixmapMemory *m)
   return 1;
 }
 
+static void fence_check(BuiGpu *g, UINT flags)
+{
+  if (!g->ctx) {
+    return;
+  }
+  for (int i = 0; i < FENCES; i++) {
+    if (!g->fence_busy[i] || (int)(g->fence_frame[i] - g->done_frame) <= 0) {
+      continue;
+    }
+    BOOL done = FALSE;
+    const HRESULT hr = ID3D11DeviceContext_GetData(g->ctx, (ID3D11Asynchronous *)g->fence[i], &done,
+                                                   sizeof(done), flags);
+    if (hr != S_FALSE) {
+      g->done_frame = g->fence_frame[i];
+    }
+  }
+  for (int i = 0; i < FENCES; i++) {
+    if (g->fence_busy[i] && (int)(g->fence_frame[i] - g->done_frame) <= 0) {
+      g->fence_busy[i] = 0;
+    }
+  }
+}
+
 int BUI_image_in_use(uint64_t stream)
 {
   for (BuiGpu *g = g_gpus; g; g = g->next_gpu) {
     /* asked between redraws (a release poll): the frames already drawn may have finished since.
      * Flushing is allowed: with no redraw coming (view hidden, window inactive) the query's End
      * would otherwise never reach the GPU and the frame would stay in use forever. */
-    if (g->fence && g->ctx && (int)(g->fence_frame - g->done_frame) > 0) {
-      BOOL done = FALSE;
-      if (ID3D11DeviceContext_GetData(g->ctx, (ID3D11Asynchronous *)g->fence, &done, sizeof(done), 0) ==
-          S_OK)
-      {
-        g->done_frame = g->fence_frame;
-      }
-    }
+    fence_check(g, 0);
     for (int i = 0; i < BIG_MAX; i++) {
       const BigTex *t = &g->big[i];
       if (t->key && t->format == BUI_PIXMAP_MEMORY_FD && t->base == stream &&
@@ -1306,35 +1326,41 @@ int BUI_image_in_use(uint64_t stream)
 /* After a frame's draws: which frame the GPU finished last, from an event query. */
 static void fence_poll(BuiGpu *g)
 {
-  if (g->fence && g->fence_frame != g->frame) {
-    BOOL done = FALSE;
-    const HRESULT hr = ID3D11DeviceContext_GetData(g->ctx, (ID3D11Asynchronous *)g->fence, &done,
-                                                   sizeof(done), D3D11_ASYNC_GETDATA_DONOTFLUSH);
-    if (hr == S_FALSE && g->frame - g->fence_frame < BIG_IDLE) {
-      return;
-    }
-    g->done_frame = g->fence_frame;
+  fence_check(g, D3D11_ASYNC_GETDATA_DONOTFLUSH);
+  int drew = 0;
+  for (int i = 0; i < BIG_MAX && !drew; i++) {
+    drew = g->big[i].key && g->big[i].format == BUI_PIXMAP_MEMORY_FD && g->big[i].used == g->frame;
   }
-  if (g->fence && g->fence_frame == g->frame) {
+  if (!drew || (int)(g->frame - g->done_frame) <= 0) {
     return;
   }
-  for (int i = 0; i < BIG_MAX; i++) {
-    if (g->big[i].key && g->big[i].format == BUI_PIXMAP_MEMORY_FD) {
-      if (!g->fence) {
-        const D3D11_QUERY_DESC qd = {D3D11_QUERY_EVENT, 0};
-        if (FAILED(ID3D11Device_CreateQuery(g->dev, &qd, &g->fence))) {
-          g->fence = NULL;
-          g->done_frame = g->frame - 1; /* no query: assume the frame before last is done */
-          return;
-        }
+  int at = -1;
+  for (int i = 0; i < FENCES; i++) {
+    if (g->fence_busy[i] && g->fence_frame[i] == g->frame) {
+      return;
+    }
+    if (!g->fence_busy[i]) {
+      if (at < 0 || g->fence_busy[at]) {
+        at = i;
       }
-      ID3D11DeviceContext_End(g->ctx, (ID3D11Asynchronous *)g->fence);
-      g->fence_frame = g->frame;
+    }
+    else if (at < 0 || (g->fence_busy[at] && (int)(g->fence_frame[i] - g->fence_frame[at]) < 0)) {
+      at = i;
+    }
+  }
+  if (!g->fence[at]) {
+    const D3D11_QUERY_DESC qd = {D3D11_QUERY_EVENT, 0};
+    if (FAILED(ID3D11Device_CreateQuery(g->dev, &qd, &g->fence[at]))) {
+      g->fence[at] = NULL;
+      if ((int)(g->frame - 1 - g->done_frame) > 0) {
+        g->done_frame = g->frame - 1; /* no query: assume the frame before last is done */
+      }
       return;
     }
   }
-  REL(g->fence);
-  g->done_frame = g->frame;
+  ID3D11DeviceContext_End(g->ctx, (ID3D11Asynchronous *)g->fence[at]);
+  g->fence_frame[at] = g->frame;
+  g->fence_busy[at] = 1;
 }
 
 static void big_release(BuiGpu *g, BigTex *t)
