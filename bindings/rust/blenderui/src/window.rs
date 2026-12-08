@@ -1168,6 +1168,29 @@ impl Window {
         point(px(self.pointer.0), px(self.pointer.1))
     }
 
+    /// Holds the pointer inside `area` (logical pixels in this window) while the window is
+    /// active, or lets it go (`None`). Windows only; elsewhere nothing happens.
+    pub fn confine_pointer(&mut self, area: Option<crate::geometry::Bounds<Pixels>>) {
+        let Some(n) = self.native else { return };
+        let s = f64::from(self.scale);
+        let (x, y, w, h) = area.map_or((0.0, 0.0, 0.0, 0.0), |b| {
+            (f64::from(b.origin.x.0), f64::from(b.origin.y.0), f64::from(b.size.width.0), f64::from(b.size.height.0))
+        });
+        // SAFETY: a live native window.
+        unsafe {
+            sys::BK_window_wm(n, c"confine_pos".as_ptr(), (x * s).round(), (y * s).round());
+            sys::BK_window_wm(n, c"confine_size".as_ptr(), (w * s).round(), (h * s).round());
+        }
+    }
+
+    /// Moves the pointer to `at` (logical pixels in this window). Windows only.
+    pub fn warp_pointer(&mut self, at: crate::geometry::Point<Pixels>) {
+        let Some(n) = self.native else { return };
+        let s = f64::from(self.scale);
+        // SAFETY: a live native window.
+        unsafe { sys::BK_window_wm(n, c"warp".as_ptr(), (f64::from(at.x.0) * s).round(), (f64::from(at.y.0) * s).round()) };
+    }
+
     /// The `.id()` of the focused element, if any.
     pub fn focused_id(&self) -> Option<&str> {
         self.state.focused_id.as_deref()

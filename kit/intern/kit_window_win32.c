@@ -41,6 +41,8 @@ enum { LAYER_NONE = 0, LAYER_ULW = 1, LAYER_GPU = 2 };
 
 struct BKWindow {
   HWND hwnd;
+  /* "confine": the client rectangle the pointer is held in while the window is active (0 x 0: none) */
+  int confine_x, confine_y, confine_w, confine_h;
   BKContext *ctx;
   BKHost prev; /* the host's own callbacks (emit) */
   BuiRaster *raster;
@@ -284,6 +286,19 @@ static HCURSOR cursor_handle(int c)
       return NULL;
   }
   return LoadCursorW(NULL, id);
+}
+
+/* Holds the pointer in the confine rectangle (screen coordinates), or lets it go. */
+static void apply_confine(BKWindow *win, int active)
+{
+  if (!active || win->confine_w <= 0 || win->confine_h <= 0 || !win->hwnd) {
+    ClipCursor(NULL);
+    return;
+  }
+  POINT o = {win->confine_x, win->confine_y};
+  ClientToScreen(win->hwnd, &o);
+  const RECT r = {o.x, o.y, o.x + win->confine_w, o.y + win->confine_h};
+  ClipCursor(&r);
 }
 
 static void host_set_cursor(void *data, int cursor)
@@ -901,6 +916,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
       }
       return 0;
     case WM_ACTIVATE:
+      apply_confine(win, LOWORD(wp) != WA_INACTIVE); /* Windows drops the clip on deactivation */
       bk_window_focus(win->ctx, win, &win->cb, LOWORD(wp) != WA_INACTIVE);
       break;
     case WM_CLOSE:
@@ -910,6 +926,9 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
       DestroyWindow(hwnd);
       return 0;
     case WM_DESTROY:
+      if (win->confine_w > 0) {
+        ClipCursor(NULL);
+      }
       win->hwnd = NULL;
       if (--g_open <= 0) {
         wake_loop();
@@ -1298,6 +1317,18 @@ void BK_window_wm(BKWindow *win, const char *key, double a, double b)
   else if (!strcmp(key, "focus")) {
     SetForegroundWindow(h);
     SetFocus(h);
+  }
+  else if (!strcmp(key, "warp")) { /* the pointer to client pixel (a, b) */
+    host_warp(win, (int)a, (int)b);
+  }
+  else if (!strcmp(key, "confine_pos")) { /* the confine rectangle's client origin; confine_size applies it */
+    win->confine_x = (int)a;
+    win->confine_y = (int)b;
+  }
+  else if (!strcmp(key, "confine_size")) { /* its size in client pixels; 0 x 0 lets the pointer go */
+    win->confine_w = (int)a;
+    win->confine_h = (int)b;
+    apply_confine(win, GetActiveWindow() == h);
   }
 }
 
