@@ -57,6 +57,10 @@ Run it with `cargo test`. Here's what each piece does:
 | `simulate_click(window, x, y)` | Move, then press and release the left button |
 | `simulate_scroll(window, x, y, lines)` | Turn the wheel at a point: positive `lines` scroll the content up, negative scroll down |
 | `simulate_key(window, text, keysym)` | Type text, or press a key by its X11 keysym name: `"Return"`, `"BackSpace"`, `"a"` … |
+| `simulate_right_click(window, x, y)` | Move, then press and release the right button (context menus) |
+| `menu_rows(window)` | The rows of the open popup menu: each row's label (`"-"` for a separator) and box |
+| `simulate_menu_pick(window, label)` | Click the open menu's row with that label |
+| `set_tooltips(window, true)`, `tooltip_visible(window)` | Let a headless window show tooltips (they wait for `advance_clock`), and check for one |
 
 Coordinates are logical pixels. Each call handles the events it caused and re-renders before returning, so you can assert right after it.
 

@@ -577,6 +577,8 @@ struct BKContext {
   BKNode *tip_node;
   int tip_x, tip_y, tip_serial, tip_shown;
   BKRect tip_rect;
+  BKNode *tip_box_node; /* BK_node_set_tip: the tip of this node is anchored under tip_box */
+  BKRect tip_box;
   /* drag-toggle */
   int dt_group, dt_value, dt_active;
   int dt_init_x, dt_init_y, dt_last_x, dt_last_y; /* uiDragToggleHandle xy_init / xy_last */
@@ -676,6 +678,9 @@ double bk_time(void);
 /* Popup placement fields live in ext of popup nodes (kit_menus.c). */
 typedef struct BKPopupPlace {
   int at_x, at_y; /* < -9999: below owner */
+  /* at_x, at_y is the bottom left of a host's box this big (BK_open_menu_below): at least box_w
+   * wide, flipped above the box when there is no room below */
+  int box_w, box_h;
   int side_x, side_y, side_xl; /* submenu beside a row (side_x < -9999: none) */
 } BKPopupPlace;
 void bk_popup_place(BKNode *popup, int win_w, int win_h);

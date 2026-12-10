@@ -66,7 +66,10 @@ It follows gpui closely:
 | `impl Render for View`                    | the same: `fn render(&mut self, window, cx) -> impl IntoElement` |
 | `Entity<T>`, `WeakEntity<T>`, `cx.new`    | `Copy` handles into the app's entity slots: `read` (returns `&T`), `update`, `downgrade`; `cx.release(e)` drops a value |
 | `Context<T>`: `notify`, `listener`, `entity` | the same; it derefs to `App`                              |
-| `WindowOptions { window_bounds, titlebar, .. }`, `WindowBounds::Windowed(..)` | the same, plus `is_resizable`, `window_min_size`, `gpu`, `window_background` (`WindowBackgroundAppearance::Transparent`), `kind` (`WindowKind::Floating` stays on top, `PopUp` is on top without a frame, `LayerShell(LayerShellOptions { layer, anchor, exclusive_zone, keyboard_interactivity })` is a Wayland layer-shell surface) and `window_decorations` (`WindowDecorations::Client`: no frame); `App::on_window_activation` reports focus. A Wayland toplevel cannot stay on top: use `LayerShell` |
+| `WindowOptions { window_bounds, titlebar, .. }`, `WindowBounds::Windowed(..)` | the same, plus `is_resizable`, `window_min_size`, `gpu`, `window_background` (`WindowBackgroundAppearance::Transparent`), `kind` (`WindowKind::Floating` stays on top, `PopUp` is on top without a frame, `LayerShell(LayerShellOptions { layer, anchor, exclusive_zone, keyboard_interactivity })` is a Wayland layer-shell surface) and `window_decorations` (`WindowDecorations::Client`: no frame; `ClientTitlebar`: the system frame without its title bar, which the app draws, on Windows; elsewhere the system frame stays); `App::on_window_activation` reports focus. A Wayland toplevel cannot stay on top: use `LayerShell` |
+| `window.start_window_move()`, `minimize_window()`, `zoom_window()`, `is_maximized()`, `show_window_menu(pos)`, `.window_control_area(WindowControlArea::Drag \| Max)` | the same, for a title bar the app draws (`window.client_titlebar()`: true on Windows with `ClientTitlebar`). A `Drag` element moves the window from a press on it or on its parts without pointer listeners, maximises on a double click and shows the window menu on a right press; `Max` marks the maximise button (Windows 11's snap layouts). `window.set_frame_color(Some(rgb(..)))` colours the system border (Windows 11) and gives a dark colour the dark frame. Requests that change the window run once the current event's listeners returned; headless windows ignore them |
+| popup and context menus                   | `window.open_menu(PopupAnchor::Below(id) \| PopupAnchor::At(point), &[PopupItem::action(7, "Open").shortcut("Ctrl O"), PopupItem::Separator, PopupItem::submenu("Recent", rows), ..], \|id, window, cx\| ..)`: Blender's own menu (rows with shortcuts, check boxes, disabled rows, submenus), drawn above everything in the window, form fields included. Below an element it is left-aligned and at least as wide, above it when there is no room. It opens at the next render; `on_pick` gets the picked row's id on the UI thread, like a listener. `window.close_popups()`, `window.has_popup()` |
+| `.tooltip(..)`                            | `.title("text")` on any element or widget shows Blender's tooltip after its delay (0.5 s); the first line is the heading, later lines (`\n`) are dimmer. Moving, clicking, scrolling and keys hide it. Headless windows show tooltips only after `cx.set_tooltips(window, true)`, timed by `cx.advance_clock` |
 | `cx.set_global`, `cx.global`              | the same                                                       |
 | `cx.stop_propagation()`                   | the same                                                       |
 
@@ -492,7 +495,12 @@ canvas(|b, p| {
 ```
 
 `Painter` also has `polygon`, `arc` (pie slices), `image` (scaled) and
-`with_clip`. Images: `img().src("file.png")` (PNG, decoded once and cached) or
+`with_clip`. `text(x, y, ..)` puts the top of the capital letters at `y`;
+`text_aligned(x, cy, text, size, TextAnchor::Left | Center | Right, color)`
+centres the capital letters on `cy` and puts the left edge, the middle or the
+right edge of the string at `x`, measured by the renderer, so a label lines up
+with a row or sits against a right edge without the caller estimating its
+width. Images: `img().src("file.png")` (PNG, decoded once and cached) or
 `img().image_rgba(w, h, pixels)`.
 
 ## Data tables and long lists
@@ -733,7 +741,8 @@ The `gdi-text` feature uses Windows' GDI engine and system fonts.
 - **Inline boxes** paint their background per word; borders and padding on
   inline elements (`<kbd>`, `<code>`) are not drawn.
 - **Widgets draw above page content**, so a `z-index`ed box (a `<dialog>`)
-  over a form field does not cover the field.
+  over a form field does not cover the field. Menus and tooltips do not have this
+  problem: `window.open_menu` and `.title(..)` use the kit's own, drawn above the widgets.
 - **Images**: an animation inside a CSS effect layer (filters, masks, 3D
   transforms) shows its first frame. `video`, `audio`,
   `iframe` show a placeholder.

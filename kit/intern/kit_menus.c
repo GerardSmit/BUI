@@ -100,11 +100,12 @@ void bk_popup_place(BKNode *p, int win_w, int win_h)
     x = (pl->side_x + w <= win_w) ? pl->side_x : BK_MAX(0, pl->side_xl - w);
     y = BK_MAX(0, BK_MIN(pl->side_y, win_h - h));
   }
-  else if (pl->at_x != PLACE_NONE) { /* at a point (context menus) */
+  else if (pl->at_x != PLACE_NONE) { /* at a point (context menus) or under a host's box */
+    w = BK_MAX(w, pl->box_w);
     x = BK_MAX(0, BK_MIN(pl->at_x, win_w - w));
     y = pl->at_y;
     if (y + h > win_h) {
-      y = BK_MAX(0, y - h);
+      y = BK_MAX(0, y - pl->box_h - h);
     }
   }
   else { /* below the owner; flipped above when there is no room */
@@ -822,6 +823,18 @@ void BK_open_menu(BKContext *ctx, BKNode *owner, const BKMenuSpec *items, int n,
     MENU(menu)->place.at_x = at_x;
     MENU(menu)->place.at_y = at_y;
   }
+  bk_open_popup(ctx, menu, owner ? owner : ctx->root, NULL);
+}
+
+void BK_open_menu_below(BKContext *ctx, BKNode *owner, const BKMenuSpec *items, int n,
+                        const char *title, const int rect[4])
+{
+  BKNode *menu = bk_menu_new(items, n, title, NULL);
+  BKPopupPlace *pl = &MENU(menu)->place;
+  pl->at_x = rect[0];
+  pl->at_y = rect[1] + rect[3];
+  pl->box_w = rect[2];
+  pl->box_h = rect[3];
   bk_open_popup(ctx, menu, owner ? owner : ctx->root, NULL);
 }
 

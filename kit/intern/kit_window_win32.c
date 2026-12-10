@@ -22,12 +22,15 @@
 #  endif
 #  define WIN32_LEAN_AND_MEAN
 #  include <windows.h>
-#  include <dwmapi.h> /* types only: the calls go through dwm_proc */
+#  include <dwmapi.h>   /* types only: the calls go through dwm_proc */
+#  include <shellapi.h> /* types only: SHAppBarMessage is loaded when needed */
 #  include <windowsx.h>
 
 #  include "kit_ime_win32.h"
 
 #  define WM_BK_RENDER (WM_APP + 1)
+#  define WM_BK_MOVE (WM_APP + 2)    /* "move": the interactive move, outside the input handler */
+#  define WM_BK_SYSMENU (WM_APP + 3) /* "sysmenu": the system menu at client point lp */
 #  define ID_TIP 1
 #  define ID_ANIM 2
 #  define ID_WAKE 3 /* BK_TIMER_CUSTOM: custom nodes' frames */
@@ -57,6 +60,10 @@ struct BKWindow {
   int user_sizing;                /* inside a user move/resize loop */
   DWORD style;                    /* framed style restored by "override" 0 */
   int override;                   /* "override": no frame */
+  int caption;                    /* "caption": the client area covers the title bar */
+  RECT caption_max;               /* "caption_max_*": the app's maximise button (client px) */
+  int nc_tracking;                /* TME_NONCLIENT leave tracking over caption_max */
+  int frame_color;                /* "frame_color": 0xRRGGBB + 1, 0 for the system's */
   int layered;                    /* "transparent": a LAYER_* way to show per-pixel alpha */
   BYTE opacity;                   /* "alpha" as 0..255 */
   struct {                        /* LAYER_ULW: the frame as a DIB section */
@@ -188,6 +195,13 @@ int BK_window_supported(void)
   return 1;
 }
 
+/* A user32 function newer than the oldest Windows the kit runs on (NULL where it is missing). */
+static FARPROC user32_proc(const char *name)
+{
+  HMODULE user32 = GetModuleHandleW(L"user32.dll");
+  return user32 ? GetProcAddress(user32, name) : NULL;
+}
+
 static void dpi_awareness(void)
 {
   static int done = 0;
@@ -195,14 +209,19 @@ static void dpi_awareness(void)
     return;
   }
   done = 1;
-  HMODULE user32 = GetModuleHandleW(L"user32.dll");
   typedef BOOL(WINAPI * SetCtx)(HANDLE);
-  SetCtx set_ctx = user32 ? (SetCtx)(void *)GetProcAddress(user32,
-                                                           "SetProcessDpiAwarenessContext") :
-                            NULL;
+  SetCtx set_ctx = (SetCtx)(void *)user32_proc("SetProcessDpiAwarenessContext");
   if (!set_ctx || !set_ctx((HANDLE)-4 /* PER_MONITOR_AWARE_V2 */)) {
     SetProcessDPIAware();
   }
+}
+
+/* The DPI of the monitor the window is on (96 without per-monitor DPI or a window). */
+static UINT window_dpi(HWND hwnd)
+{
+  typedef UINT(WINAPI * GetDpi)(HWND);
+  GetDpi get = (GetDpi)(void *)user32_proc("GetDpiForWindow");
+  return (get && hwnd) ? get(hwnd) : 96;
 }
 
 static float window_dpi_scale(HWND hwnd)
@@ -211,11 +230,85 @@ static float window_dpi_scale(HWND hwnd)
   if (env && atof(env) > 0) {
     return (float)atof(env);
   }
-  HMODULE user32 = GetModuleHandleW(L"user32.dll");
-  typedef UINT(WINAPI * GetDpi)(HWND);
-  GetDpi get = user32 ? (GetDpi)(void *)GetProcAddress(user32, "GetDpiForWindow") : NULL;
-  const UINT dpi = (get && hwnd) ? get(hwnd) : 96;
-  return BK_MAX(1.0f, dpi / 96.0f);
+  return BK_MAX(1.0f, window_dpi(hwnd) / 96.0f);
+}
+
+/* The sizing border's thickness at the window's DPI: the band along the top of a client-drawn
+ * caption that resizes the window, as the system's border does on the other edges. */
+static int frame_thickness(HWND hwnd)
+{
+  typedef int(WINAPI * MetricsFn)(int, UINT);
+  MetricsFn metrics = (MetricsFn)(void *)user32_proc("GetSystemMetricsForDpi");
+  if (!metrics) {
+    return GetSystemMetrics(SM_CYFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+  }
+  const UINT dpi = window_dpi(hwnd);
+  return metrics(SM_CYFRAME, dpi) + metrics(SM_CXPADDEDBORDER, dpi);
+}
+
+/* Client rectangle `r` grown to the window rectangle with `style`'s frame, at the window's DPI
+ * (the system DPI before the window exists). A client-drawn caption has no title bar to add:
+ * WM_NCCALCSIZE gives the client area the window's top. */
+static void frame_rect(const BKWindow *win, RECT *r, DWORD style)
+{
+  typedef BOOL(WINAPI * AdjustFn)(LPRECT, DWORD, BOOL, DWORD, UINT);
+  AdjustFn adjust = (AdjustFn)(void *)user32_proc("AdjustWindowRectExForDpi");
+  const LONG top = r->top;
+  if (adjust && win->hwnd) {
+    adjust(r, style, FALSE, 0, window_dpi(win->hwnd));
+  }
+  else {
+    AdjustWindowRect(r, style, FALSE);
+  }
+  if (win->caption) {
+    r->top = top;
+  }
+}
+
+/* A maximised window whose client area covers the whole monitor keeps an auto-hide taskbar from
+ * showing: leave the taskbar a sliver on its edge to show from (as the system frame does). */
+static void autohide_taskbar_gap(HWND hwnd, RECT *client)
+{
+  typedef UINT_PTR(WINAPI * AppBarFn)(DWORD, PAPPBARDATA);
+  static AppBarFn appbar = NULL;
+  static int loaded = 0;
+  if (!loaded) {
+    loaded = 1;
+    HMODULE shell = LoadLibraryW(L"shell32.dll");
+    appbar = shell ? (AppBarFn)(void *)GetProcAddress(shell, "SHAppBarMessage") : NULL;
+  }
+  APPBARDATA state = {sizeof(state)};
+  if (!appbar || !(appbar(ABM_GETSTATE, &state) & ABS_AUTOHIDE)) {
+    return;
+  }
+  MONITORINFO mi = {sizeof(mi)};
+  if (!GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi)) {
+    return;
+  }
+  enum { GAP = 2 };
+  static const UINT edges[4] = {ABE_LEFT, ABE_TOP, ABE_RIGHT, ABE_BOTTOM};
+  for (int i = 0; i < 4; i++) {
+    APPBARDATA bar = {sizeof(bar)};
+    bar.uEdge = edges[i];
+    bar.rc = mi.rcMonitor; /* ABM_GETAUTOHIDEBAREX: the bar on this edge of this monitor */
+    if (!appbar(ABM_GETAUTOHIDEBAREX, &bar)) {
+      continue;
+    }
+    switch (edges[i]) {
+      case ABE_LEFT:
+        client->left += GAP;
+        break;
+      case ABE_TOP:
+        client->top += GAP;
+        break;
+      case ABE_RIGHT:
+        client->right -= GAP;
+        break;
+      default:
+        client->bottom -= GAP;
+        break;
+    }
+  }
 }
 
 static wchar_t *utf8_to_wide(const char *s)
@@ -387,6 +480,31 @@ static FARPROC dwm_proc(const char *name)
     dwm = LoadLibraryW(L"dwmapi.dll");
   }
   return dwm ? GetProcAddress(dwm, name) : NULL;
+}
+
+static HRESULT dwm_attribute(HWND hwnd, DWORD attr, const void *value, DWORD size)
+{
+  typedef HRESULT(WINAPI * SetFn)(HWND, DWORD, LPCVOID, DWORD);
+  SetFn set = (SetFn)(void *)dwm_proc("DwmSetWindowAttribute");
+  return set ? set(hwnd, attr, value, size) : E_NOTIMPL;
+}
+
+/* "frame_color": the frame's border and title bar colour where DWM takes one (Windows 11), and its
+ * dark style (Windows 10 2004+, 11) for a dark colour; 0: the system's. The DWMWA_* numbers are
+ * spelled out: older SDKs do not name them. */
+static void apply_frame_color(BKWindow *win)
+{
+  enum { DARK = 20, DARK_BEFORE_2004 = 19, BORDER_COLOR = 34, CAPTION_COLOR = 35 };
+  const int on = win->frame_color != 0;
+  const unsigned rgb = on ? (unsigned)(win->frame_color - 1) : 0u;
+  const BYTE r = (BYTE)(rgb >> 16), g = (BYTE)(rgb >> 8), b = (BYTE)rgb;
+  const BOOL dark = on && (r * 299 + g * 587 + b * 114) < 128 * 1000; /* Rec. 601 luma */
+  if (FAILED(dwm_attribute(win->hwnd, DARK, &dark, sizeof(dark)))) {
+    dwm_attribute(win->hwnd, DARK_BEFORE_2004, &dark, sizeof(dark));
+  }
+  const COLORREF color = on ? RGB(r, g, b) : 0xFFFFFFFFu; /* DWMWA_COLOR_DEFAULT */
+  dwm_attribute(win->hwnd, BORDER_COLOR, &color, sizeof(color));
+  dwm_attribute(win->hwnd, CAPTION_COLOR, &color, sizeof(color));
 }
 
 typedef HRESULT(WINAPI *DwmFlushFn)(void);
@@ -646,6 +764,105 @@ static const char *vk_keysym(WPARAM vk, char *buf)
   return NULL;
 }
 
+/* -- client-drawn caption ("caption") -- */
+
+/* A screen point (mouse wheel and WM_NC* messages) in client pixels. */
+static POINT client_point(HWND hwnd, LPARAM lp)
+{
+  POINT p = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+  ScreenToClient(hwnd, &p);
+  return p;
+}
+
+static void mouse_press(BKWindow *win, int x, int y, int mods)
+{
+  SetCapture(win->hwnd);
+  SetFocus(win->hwnd);
+  BK_press(win->ctx, x, y, mods);
+}
+
+/* The client area covers the title bar; the system frame keeps its sizing borders at the sides and
+ * bottom (with the shadow, snapping and the window buttons' keyboard shortcuts). Maximised, the
+ * window hangs past the monitor by the frame on every side: the top is inset like the sides. */
+static void caption_calc_size(HWND hwnd, WPARAM wp, LPARAM lp)
+{
+  NCCALCSIZE_PARAMS *p = (NCCALCSIZE_PARAMS *)lp;
+  const RECT outer = p->rgrc[0];
+  DefWindowProcW(hwnd, WM_NCCALCSIZE, wp, lp);
+  RECT *client = &p->rgrc[0];
+  client->top = outer.top;
+  if (IsZoomed(hwnd) && !IsIconic(hwnd)) {
+    client->top += client->left - outer.left;
+    autohide_taskbar_gap(hwnd, client);
+  }
+}
+
+/* The system answers for its borders; in the client area the top band resizes (there is no
+ * border above it) and the app's maximise button answers HTMAXBUTTON (Windows 11's snap layouts). */
+static LRESULT caption_hit_test(BKWindow *win, HWND hwnd, WPARAM wp, LPARAM lp)
+{
+  const LRESULT hit = DefWindowProcW(hwnd, WM_NCHITTEST, wp, lp);
+  if (hit != HTCLIENT) {
+    return hit;
+  }
+  const POINT p = client_point(hwnd, lp);
+  const DWORD style = (DWORD)GetWindowLongPtrW(hwnd, GWL_STYLE);
+  if (!IsZoomed(hwnd) && (style & WS_THICKFRAME) && !win->fixed_h && p.y < frame_thickness(hwnd)) {
+    return HTTOP;
+  }
+  return PtInRect(&win->caption_max, p) ? HTMAXBUTTON : HTCLIENT;
+}
+
+/* The window's system menu at screen point `at`, its items enabled as the window's state allows. */
+static void show_system_menu(HWND hwnd, POINT at)
+{
+  HMENU menu = GetSystemMenu(hwnd, FALSE);
+  if (!menu) {
+    return;
+  }
+  const BOOL zoomed = IsZoomed(hwnd);
+  const DWORD style = (DWORD)GetWindowLongPtrW(hwnd, GWL_STYLE);
+  const UINT cmds[5] = {SC_RESTORE, SC_MOVE, SC_SIZE, SC_MINIMIZE, SC_MAXIMIZE};
+  const int on[5] = {zoomed || IsIconic(hwnd), !zoomed, !zoomed && (style & WS_THICKFRAME) != 0,
+                     (style & WS_MINIMIZEBOX) != 0, !zoomed && (style & WS_MAXIMIZEBOX) != 0};
+  for (int i = 0; i < 5; i++) {
+    EnableMenuItem(menu, cmds[i], MF_BYCOMMAND | (on[i] ? MF_ENABLED : MF_GRAYED));
+  }
+  SetMenuDefaultItem(menu, SC_CLOSE, FALSE);
+  const UINT align = GetSystemMetrics(SM_MENUDROPALIGNMENT) ? TPM_RIGHTALIGN : TPM_LEFTALIGN;
+  const UINT cmd = (UINT)TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | align, at.x, at.y, 0,
+                                        hwnd, NULL);
+  if (cmd) {
+    PostMessageW(hwnd, WM_SYSCOMMAND, cmd, 0);
+  }
+}
+
+/* A system loop (move, menu) swallowed the release of the button that started it: give the kit
+ * that release, so its press does not stay held. The loop may have closed the window. */
+static void release_after_loop(HWND hwnd, int button)
+{
+  BKWindow *win = (BKWindow *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+  if (!win || !win->hwnd) {
+    return;
+  }
+  POINT p;
+  GetCursorPos(&p);
+  ScreenToClient(hwnd, &p);
+  if (button == 1) {
+    ReleaseCapture();
+    BK_release(win->ctx, p.x, p.y, mods_now(0, 0));
+  }
+  else {
+    BK_button(win->ctx, p.x, p.y, button, 1, mods_now(0, 0));
+  }
+}
+
+/* The mouse button held now (1 left, 3 right, 0 none), for release_after_loop. */
+static int held_button(void)
+{
+  return GetKeyState(VK_LBUTTON) < 0 ? 1 : GetKeyState(VK_RBUTTON) < 0 ? 3 : 0;
+}
+
 static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
   BKWindow *win = (BKWindow *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
@@ -717,6 +934,70 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
       host_request(win);
       return 0;
     }
+    case WM_NCCALCSIZE:
+      if (win->caption && wp) {
+        caption_calc_size(hwnd, wp, lp);
+        return 0;
+      }
+      break;
+    case WM_NCHITTEST:
+      if (win->caption) {
+        return caption_hit_test(win, hwnd, wp, lp);
+      }
+      break;
+    /* the app's maximise button answers HTMAXBUTTON: its pointer input is the app's, as in the
+     * client area (the system's own button tracking would maximise on release by itself) */
+    case WM_NCMOUSEMOVE:
+      if (wp == HTMAXBUTTON) {
+        if (!win->nc_tracking) {
+          TRACKMOUSEEVENT t = {sizeof(t), TME_LEAVE | TME_NONCLIENT, hwnd, 0};
+          TrackMouseEvent(&t);
+          win->nc_tracking = 1;
+        }
+        const POINT p = client_point(hwnd, lp);
+        BK_motion(ctx, p.x, p.y, mods_now(0, 0));
+      }
+      break;
+    case WM_NCMOUSELEAVE:
+      win->nc_tracking = 0;
+      if (GetCapture() != hwnd) {
+        BK_motion(ctx, -100000, -100000, 0);
+      }
+      break;
+    case WM_NCLBUTTONDOWN:
+      if (wp == HTMAXBUTTON) {
+        const POINT p = client_point(hwnd, lp);
+        mouse_press(win, p.x, p.y, mods_now(MK_LBUTTON, 1));
+        return 0;
+      }
+      break;
+    case WM_NCLBUTTONUP:
+      if (wp == HTMAXBUTTON) {
+        const POINT p = client_point(hwnd, lp);
+        ReleaseCapture();
+        BK_release(ctx, p.x, p.y, mods_now(0, 0));
+        return 0;
+      }
+      break;
+    case WM_BK_MOVE: {
+      POINT p;
+      GetCursorPos(&p);
+      ReleaseCapture();
+      /* the system's move loop, as from a title bar: Aero Snap, drag-to-restore; returns when the
+       * button is released */
+      SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, MAKELPARAM(p.x, p.y));
+      release_after_loop(hwnd, 1);
+      return 0;
+    }
+    case WM_BK_SYSMENU: {
+      POINT p = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+      ClientToScreen(hwnd, &p);
+      show_system_menu(hwnd, p);
+      if (wp) {
+        release_after_loop(hwnd, (int)wp);
+      }
+      return 0;
+    }
     case WM_SETCURSOR:
       if (LOWORD(lp) == HTCLIENT) {
         SetCursor(cursor_handle(win->cursor));
@@ -738,9 +1019,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
       }
       return 0;
     case WM_LBUTTONDOWN:
-      SetCapture(hwnd);
-      SetFocus(hwnd);
-      BK_press(ctx, GET_X_LPARAM(lp), GET_Y_LPARAM(lp), mods_now(wp, 1));
+      mouse_press(win, GET_X_LPARAM(lp), GET_Y_LPARAM(lp), mods_now(wp, 1));
       return 0;
     case WM_LBUTTONUP:
       ReleaseCapture();
@@ -784,29 +1063,27 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
       const DWORD style = (DWORD)GetWindowLongPtrW(hwnd, GWL_STYLE);
       if (win->min_w || win->min_h) {
         RECT r = {0, 0, (LONG)(win->min_w * win->scale), (LONG)(win->min_h * win->scale)};
-        AdjustWindowRect(&r, style, FALSE);
+        frame_rect(win, &r, style);
         mm->ptMinTrackSize.x = win->min_w ? r.right - r.left : mm->ptMinTrackSize.x;
         mm->ptMinTrackSize.y = win->min_h ? r.bottom - r.top : mm->ptMinTrackSize.y;
       }
       if (win->max_w || win->max_h) {
         RECT r = {0, 0, (LONG)(win->max_w * win->scale), (LONG)(win->max_h * win->scale)};
-        AdjustWindowRect(&r, style, FALSE);
+        frame_rect(win, &r, style);
         mm->ptMaxTrackSize.x = win->max_w ? r.right - r.left : mm->ptMaxTrackSize.x;
         mm->ptMaxTrackSize.y = win->max_h ? r.bottom - r.top : mm->ptMaxTrackSize.y;
       }
       return 0;
     }
     case WM_MOUSEWHEEL: {
-      POINT p = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
-      ScreenToClient(hwnd, &p);
+      const POINT p = client_point(hwnd, lp);
       /* precise: touchpads send fractions of a notch (WHEEL_DELTA) */
       BK_scroll(ctx, p.x, p.y, 0.0f, (float)GET_WHEEL_DELTA_WPARAM(wp) / WHEEL_DELTA,
                 mods_now(0, 0));
       return 0;
     }
     case WM_MOUSEHWHEEL: { /* tilt wheel / sideways swipe: > 0 right */
-      POINT p = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
-      ScreenToClient(hwnd, &p);
+      const POINT p = client_point(hwnd, lp);
       BK_scroll(ctx, p.x, p.y, (float)GET_WHEEL_DELTA_WPARAM(wp) / WHEEL_DELTA, 0.0f,
                 mods_now(0, 0));
       return 0;
@@ -1068,7 +1345,7 @@ void BK_window_set_size(BKWindow *win, int width, int height)
     return;
   }
   RECT r = {0, 0, (LONG)(width * win->scale), (LONG)(height * win->scale)};
-  AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
+  frame_rect(win, &r, (DWORD)GetWindowLongPtrW(win->hwnd, GWL_STYLE));
   SetWindowPos(win->hwnd, NULL, 0, 0, r.right - r.left, r.bottom - r.top,
                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
 }
@@ -1189,6 +1466,9 @@ static int reopen(BKWindow *win, LONG_PTR ex)
   SetWindowLongPtrW(h, GWLP_USERDATA, (LONG_PTR)win);
   win->hwnd = h;
   timers_rearm(win);
+  if (win->frame_color) {
+    apply_frame_color(win);
+  }
   DestroyWindow(old);
   if (style & WS_VISIBLE) {
     ShowWindow(h, SW_SHOW);
@@ -1267,6 +1547,25 @@ static void gpu_window_check(BKWindow *win)
   }
 }
 
+/* "caption": the client area covers the title bar (or not), keeping the client size. */
+static void set_caption(BKWindow *win, int on)
+{
+  if (win->caption == on) {
+    return;
+  }
+  RECT r;
+  GetClientRect(win->hwnd, &r);
+  win->caption = on;
+  UINT flags = SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
+  if (IsZoomed(win->hwnd) || IsIconic(win->hwnd)) {
+    flags |= SWP_NOSIZE; /* the restored size is the system's */
+  }
+  else {
+    frame_rect(win, &r, (DWORD)GetWindowLongPtrW(win->hwnd, GWL_STYLE));
+  }
+  SetWindowPos(win->hwnd, NULL, 0, 0, r.right - r.left, r.bottom - r.top, flags);
+}
+
 void BK_window_wm(BKWindow *win, const char *key, double a, double b)
 {
   HWND h = win->hwnd;
@@ -1312,6 +1611,29 @@ void BK_window_wm(BKWindow *win, const char *key, double a, double b)
   }
   else if (!strcmp(key, "transparent")) {
     set_transparent(win, a != 0.0);
+  }
+  else if (!strcmp(key, "caption")) {
+    set_caption(win, a != 0.0);
+  }
+  else if (!strcmp(key, "caption_max_pos")) { /* applied with caption_max_size */
+    win->caption_max.left = (LONG)a;
+    win->caption_max.top = (LONG)b;
+  }
+  else if (!strcmp(key, "caption_max_size")) { /* 0 x 0: no maximise button */
+    win->caption_max.right = win->caption_max.left + (LONG)BK_MAX(a, 0.0);
+    win->caption_max.bottom = win->caption_max.top + (LONG)BK_MAX(b, 0.0);
+  }
+  else if (!strcmp(key, "move")) { /* while the left button is down: after the press returned */
+    if (GetKeyState(VK_LBUTTON) < 0) {
+      PostMessageW(h, WM_BK_MOVE, 0, 0);
+    }
+  }
+  else if (!strcmp(key, "sysmenu")) { /* at client pixel (a, b), after the press returned */
+    PostMessageW(h, WM_BK_SYSMENU, (WPARAM)held_button(), MAKELPARAM((int)a, (int)b));
+  }
+  else if (!strcmp(key, "frame_color")) { /* 0xRRGGBB, < 0 the system's */
+    win->frame_color = a < 0.0 ? 0 : ((int)a & 0xFFFFFF) + 1;
+    apply_frame_color(win);
   }
   else if (!strcmp(key, "state")) {
     static const int show[4] = {SW_RESTORE, SW_MINIMIZE, SW_HIDE, SW_MAXIMIZE};

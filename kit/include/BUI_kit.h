@@ -316,6 +316,16 @@ void BK_open_menu(BKContext *ctx,
                   const char *title,
                   int at_x,
                   int at_y);
+/* BK_open_menu for a host that draws its own boxes (a page canvas): the menu opens below the box
+ * `rect` (x, y, w, h in window pixels), left edges aligned and at least as wide, or above it when
+ * there is no room below, like a pulldown under its button. A box of zero size is a point (a
+ * context menu at the pointer). */
+void BK_open_menu_below(BKContext *ctx,
+                        BKNode *owner,
+                        const BKMenuSpec *items,
+                        int n,
+                        const char *title,
+                        const int rect[4]);
 /* The interactive node under (x, y) in window pixels (ui_but_find_mouse_over): the top popup
  * first, then the header and the root. NULL over nothing. A pie answers for the whole window. */
 BKNode *BK_hit_at(BKContext *ctx, int x, int y);
@@ -772,6 +782,12 @@ char *BK_clipboard_get(BKContext *ctx); /* malloc'd UTF-8 or NULL */
 void BK_clipboard_set(BKContext *ctx, const char *text);
 int BK_modal_active(BKContext *ctx);
 int BK_tooltip_visible(BKContext *ctx);
+/* The tooltip of a node that draws many boxes itself (a page canvas): `text` for the box under the
+ * pointer, anchored under `rect` (x, y, w, h in window pixels), or NULL / "" when that box has
+ * none. The kit times, places and draws it like a widget's "description" (it is that
+ * description); a change while the node is hovered hides the shown tip and starts the delay
+ * again. */
+void BK_node_set_tip(BKNode *node, const char *text, const int rect[4]);
 int BK_popup_count(BKContext *ctx);
 BKNode *BK_popup(BKContext *ctx, int i);
 BKNode *BK_popup_owner(BKContext *ctx, int i);
@@ -837,9 +853,37 @@ void *BK_window_handle(BKWindow *win);       /* HWND / X11 Window / NSWindow * *
  * toplevel, layer 0 background .. 3 overlay (-1: a toplevel again), keyboard 0 none,
  * 1 exclusive, 2 on demand. "anchor" (edges, exclusive zone): edges top 1, bottom 2, left 4,
  * right 8; anchored at both edges of an axis, the surface fills it. wm_get("layer") gives
- * (1 when the compositor has layer shell, the window's layer). */
+ * (1 when the compositor has layer shell, the window's layer).
+ * Client-drawn caption (a title bar the app draws, as editors do on Windows); the requests are
+ * accepted everywhere and do what this table says:
+ *   request                       Win32                                    X11, Wayland, Cocoa
+ *   "caption" (a)                 1: the client area covers the title bar; nothing: the system frame
+ *                                 the frame keeps its sizing borders,      stays
+ *                                 shadow, snapping, minimise / maximise;
+ *                                 the top edge resizes, maximised content
+ *                                 stays on the monitor; the client size
+ *                                 is kept. 0: the system title bar again.
+ *                                 Unlike "override", the window stays a
+ *                                 normal framed window.
+ *   "caption_max_pos" (x, y),     the app's maximise button (client px;    nothing
+ *   "caption_max_size" (w, h)     size 0 x 0: none) answers HTMAXBUTTON:
+ *                                 Windows 11 shows its snap layouts on
+ *                                 hover; clicks still reach the app.
+ *   "move"                        while the left button is down (call it   nothing
+ *                                 from a press): the system's interactive
+ *                                 move, as from a title bar (Aero Snap,
+ *                                 drag to restore); starts after the press
+ *                                 returns; the press gets its release when
+ *                                 the move ends.
+ *   "sysmenu" (x, y)              the system window menu at client pixel   nothing
+ *                                 (x, y), after the current event returns.
+ *   "frame_color" (rgb)           0xRRGGBB: the border and title bar       nothing
+ *                                 colour (Windows 11), dark frame style
+ *                                 for a dark colour (10 2004+, 11);
+ *                                 < 0: the system's.
+ * Minimise, maximise and restore are "state" 1, 3 and 0; wm_get("state") reports them. */
 void BK_window_wm(BKWindow *win, const char *key, double a, double b);
-/* Queries: "pos", "state", "screen" (w, h), "pointer" (x, y), "scale". */
+/* Queries: "pos", "state" (as "state" above), "screen" (w, h), "pointer" (x, y), "scale". */
 int BK_window_wm_get(BKWindow *win, const char *key, double *r_a, double *r_b);
 /* Message loop: run until every window is closed (or BK_window_quit). */
 void BK_window_run(void);

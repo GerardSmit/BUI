@@ -1723,6 +1723,9 @@ void bk_forget(BKContext *ctx, BKNode *subtree)
     ctx->tip_node = NULL;
     ctx->tip_shown = 0;
   }
+  if (ctx->tip_box_node && is_within(ctx->tip_box_node, subtree)) {
+    ctx->tip_box_node = NULL;
+  }
   if (ctx->last_click_node && is_within(ctx->last_click_node, subtree)) {
     ctx->last_click_node = NULL;
   }
@@ -2079,7 +2082,7 @@ static void tooltip_rect(BKContext *ctx, BKRect *r_rect)
   float fontw;
   const float fonth = tooltip_text(ctx, NULL, &fontw);
   const float h = bk_line_height(), pad_x = h * TIP_PADDING_X, pad_y = h * TIP_PADDING_Y;
-  const BKRect br = bk_node_rect(ctx->tip_node);
+  const BKRect br = ctx->tip_node == ctx->tip_box_node ? ctx->tip_box : bk_node_rect(ctx->tip_node);
   const float init_x = (float)ctx->tip_x, init_y = br.ymax + 6.0f * bk_scale_fac;
   const int tw = (int)(fontw + pad_x + 0.5f), th = (int)(fonth + pad_y + 0.5f);
   int tx = (int)(init_x - 0.2f * h - pad_x);
@@ -2344,6 +2347,33 @@ static void arm_tooltip(BKContext *ctx, BKNode *target, int x, int y)
   ctx->tip_x = x;
   ctx->tip_y = y;
   ctx->host.schedule(ctx->host.data, TOOLTIP_DELAY_MS, ctx->tip_serial);
+}
+
+void BK_node_set_tip(BKNode *node, const char *text, const int rect[4])
+{
+  BKContext *ctx = bk_ctx(node);
+  const char *now = text ? text : "";
+  const BKRect box = rect ? bk_rect(rect[0], rect[1], rect[2], rect[3]) : bk_node_rect(node);
+  const bool same_text = strcmp(now, node->desc ? node->desc : "") == 0;
+  const bool same_box = !ctx ||
+                        (ctx->tip_box_node == node && memcmp(&ctx->tip_box, &box, sizeof(box)) == 0);
+  if (same_text && same_box) {
+    return;
+  }
+  bk_set_text(&node->desc, now);
+  if (!ctx) {
+    return;
+  }
+  ctx->tip_box_node = node;
+  ctx->tip_box = box;
+  /* another box under the pointer: its own delay, as when entering another button (a widget
+   * hovered over the node keeps its own tip) */
+  if (ctx->hover == node || ctx->tip_node == node) {
+    hide_tooltip(ctx);
+  }
+  if (ctx->hover == node) {
+    arm_tooltip(ctx, node, ctx->pointer_x, ctx->pointer_y);
+  }
 }
 
 void BK_timer(BKContext *ctx, int timer)

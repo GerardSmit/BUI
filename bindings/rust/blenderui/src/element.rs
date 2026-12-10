@@ -61,6 +61,17 @@ pub(crate) struct Listeners {
     pub key_up: Vec<Listener<KeyUpEvent>>,
     pub change: Vec<Listener<ChangeEvent>>,
     pub input: Vec<Listener<ChangeEvent>>,
+    /// The window's own pointer behaviour here (see [`Div::window_control_area`]).
+    pub control_area: Option<crate::window_kind::WindowControlArea>,
+}
+
+impl Listeners {
+    /// Whether this element takes presses of `button` itself (its own pointer listeners).
+    pub(crate) fn takes_press(&self, button: MouseButton) -> bool {
+        (!self.click.is_empty() && button == MouseButton::Left)
+            || self.mouse_down.iter().any(|(b, _)| b.is_none_or(|b| b == button))
+            || self.mouse_up.iter().any(|(b, _)| b.is_none_or(|b| b == button))
+    }
 }
 
 /// An element: a tag, its attributes, styles, children and listeners.
@@ -366,6 +377,13 @@ impl Div {
     /// Form controls: every edit (`input` in HTML).
     pub fn on_input(mut self, f: impl Fn(&ChangeEvent, &mut Window, &mut App) + 'static) -> Self {
         self.listeners_mut().input.push(Box::new(f));
+        self
+    }
+    /// Make this element a part of a client-drawn title bar (gpui's `window_control_area`): it
+    /// moves the window or is its maximise button, in windows whose title bar is the app's
+    /// ([`crate::WindowDecorations::ClientTitlebar`]). Elsewhere it does nothing.
+    pub fn window_control_area(mut self, area: crate::window_kind::WindowControlArea) -> Self {
+        self.listeners_mut().control_area = Some(area);
         self
     }
 

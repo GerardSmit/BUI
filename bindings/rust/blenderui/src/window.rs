@@ -18,10 +18,13 @@ use crate::events::*;
 use crate::geometry::{point, px, size, Bounds, Pixels, Size};
 use crate::layout::{id_key, layout, Content, Frame, Key, LayoutCaches, UiState};
 use crate::prof::{self, span, Phase};
-use crate::window_kind::{WindowDecorations, WindowKind};
+use crate::window_kind::{WindowControlArea, WindowDecorations, WindowKind};
 use crate::paint::{paint_frame, Painter};
 use crate::widgets::{WKind, Widgets};
 use blenderui_sys as sys;
+
+mod popup;
+pub use popup::{MenuRow, PopupAnchor, PopupItem};
 
 // ==========================================================================
 // Entities
@@ -456,9 +459,6 @@ impl App {
         let mut w = Window::create(id, &title, bounds.size.width.0, bounds.size.height.0, self.headless)?;
         if let Some(n) = &w.native {
             unsafe {
-                if let Some(WindowBounds::Maximized(_)) = options.window_bounds {
-                    sys::BK_window_wm(*n, c"state".as_ptr(), 1.0, 0.0);
-                }
                 if options.is_resizable == Some(false) {
                     sys::BK_window_wm(*n, c"resizable".as_ptr(), 0.0, 0.0);
                 }
@@ -472,12 +472,17 @@ impl App {
                 for (key, a, b) in options.kind.requests(options.window_decorations) {
                     sys::BK_window_wm(*n, key.as_ptr(), a, b);
                 }
+                // after the frame requests: the restored size keeps the frame's client size
+                if let Some(WindowBounds::Maximized(_)) = options.window_bounds {
+                    sys::BK_window_wm(*n, c"state".as_ptr(), 3.0, 0.0);
+                }
                 if options.gpu == Some(true) {
                     sys::BK_window_set_gpu(*n, 1);
                 }
             }
         }
         w.offscreen_gpu = w.native.is_none() && options.gpu == Some(true);
+        w.client_titlebar = options.kind.frame(options.window_decorations).client_titlebar();
         let entity = build(&mut w, self);
         let view = entity;
         w.view = Some(Box::new(move |window: &mut Window, cx: &mut App| {
@@ -722,6 +727,7 @@ impl App {
                 w.dirty = true;
             }
         }
+        self.advance_tip_timers(d.as_secs_f64() * 1000.0);
         self.flush();
     }
 
@@ -836,6 +842,8 @@ unsafe extern "C" fn on_emit(data: *mut c_void, node: *mut sys::BKNode, kind: c_
         // SAFETY: raw events carry a C string in `ref`.
         unsafe { CStr::from_ptr(ref_ as *const c_char) }.to_string_lossy().into_owned()
     };
+    // a picked menu row: its ref is the number the row was given (popup.rs)
+    let a = if kind == sys::BK_EV_CALL { ref_ as usize as f64 } else { a };
     queue_push(RawEvent { window: data as usize, node, kind, text, a, b });
     with_running_app(|app| app.flush());
 }
@@ -919,10 +927,50 @@ fn with_running_app(f: impl FnOnce(&mut App)) -> bool {
     // which isn't touched while the loop runs; BUSY keeps this `&mut` unique.
     f(unsafe { &mut *app });
     BUSY.with(|b| b.set(false));
+    for (n, key, a, b) in WM_LATER.with(Cell::take) {
+        // SAFETY: kit windows are freed only at shutdown, after the loop; the request runs now
+        // that no callback holds the app, so the callbacks it causes (focus) reach it.
+        unsafe { sys::BK_window_wm(n, key.as_ptr(), a, b) };
+    }
     true
 }
 
+thread_local! {
+    /// Window-manager requests made while a callback holds the app (see [`window_request`]).
+    static WM_LATER: Cell<Vec<(*mut sys::BKWindow, &'static CStr, f64, f64)>> = const { Cell::new(Vec::new()) };
+}
+
+/// A window-manager request that changes the window (state, move, menu). The host answers some
+/// synchronously with callbacks (activation on minimise), which a callback holding the app would
+/// drop: those made then run once it returns.
+fn window_request(n: *mut sys::BKWindow, key: &'static CStr, a: f64, b: f64) {
+    if BUSY.with(Cell::get) {
+        WM_LATER.with(|q| {
+            let mut v = q.take();
+            v.push((n, key, a, b));
+            q.set(v);
+        });
+    } else {
+        // SAFETY: a live kit window (see `with_running_app`).
+        unsafe { sys::BK_window_wm(n, key.as_ptr(), a, b) };
+    }
+}
+
 unsafe extern "C" fn noop(_: *mut c_void) {}
+
+/// The host of window `id`'s kit context (a native window wraps it with its own services).
+fn kit_host(id: usize) -> sys::BKHost {
+    sys::BKHost {
+        data: id as *mut c_void,
+        request: Some(noop),
+        set_cursor: None,
+        warp: None,
+        clipboard_get: None,
+        clipboard_set: None,
+        schedule: None,
+        emit: Some(on_emit),
+    }
+}
 
 // ==========================================================================
 // Windows
@@ -966,6 +1014,12 @@ pub struct Window {
     pointer: (f32, f32),
     pressed: Vec<Key>,
     press_button: MouseButton,
+    /// Popup menus and tooltips (popup.rs).
+    popups: popup::Popups,
+    /// The app draws the title bar ([`WindowDecorations::ClientTitlebar`] on Windows).
+    client_titlebar: bool,
+    /// The maximise button's rectangle last told to the host (device px; `[0; 4]`: none).
+    caption_max: [i32; 4],
 }
 
 impl Window {
@@ -983,17 +1037,7 @@ impl Window {
             sys::BK_geom_set(canvas, c"relheight".as_ptr(), 1.0);
             sys::BK_set_num(canvas, c"events".as_ptr(), 1.0);
             let ctx = sys::BK_context_new(root);
-            let host = sys::BKHost {
-                data: id as *mut c_void,
-                request: Some(noop),
-                set_cursor: None,
-                warp: None,
-                clipboard_get: None,
-                clipboard_set: None,
-                schedule: None,
-                emit: Some(on_emit),
-            };
-            sys::BK_context_set_host(ctx, &host);
+            sys::BK_context_set_host(ctx, &kit_host(id));
             let mut win = Window {
                 id,
                 ctx,
@@ -1023,6 +1067,9 @@ impl Window {
                 pointer: (-1.0, -1.0),
                 pressed: Vec::new(),
                 press_button: MouseButton::Left,
+                popups: popup::Popups::default(),
+                client_titlebar: false,
+                caption_max: [0; 4],
                 bounds_read: RefCell::default(),
                 bounds_chain: 0,
             };
@@ -1202,6 +1249,109 @@ impl Window {
         unsafe { sys::BK_window_wm(n, c"warp".as_ptr(), (f64::from(at.x.0) * s).round(), (f64::from(at.y.0) * s).round()) };
     }
 
+    // -- the frame (gpui's window-manager calls); headless windows have none: nothing happens --
+
+    /// Whether the app draws this window's title bar, window buttons included:
+    /// [`WindowDecorations::ClientTitlebar`] on Windows. A headless window answers as its native
+    /// window would.
+    pub fn client_titlebar(&self) -> bool {
+        self.client_titlebar
+    }
+
+    /// Move the window with the pointer as its title bar would (gpui's `start_window_move`): call
+    /// it from a left-button press. The move starts once the press's listeners returned and ends
+    /// when the button is released (the press then gets its release). Windows; elsewhere nothing
+    /// happens. A [`WindowControlArea::Drag`] element does this by itself.
+    pub fn start_window_move(&self) {
+        self.request(c"move", 0.0, 0.0);
+    }
+
+    /// Minimise the window (gpui's `minimize_window`), once the current event's listeners returned.
+    pub fn minimize_window(&self) {
+        self.request(c"state", 1.0, 0.0);
+    }
+
+    /// Maximise the window, or restore it when it is maximised (gpui's `zoom_window`), once the
+    /// current event's listeners returned.
+    pub fn zoom_window(&self) {
+        self.request(c"state", if self.is_maximized() { 0.0 } else { 3.0 }, 0.0);
+    }
+
+    /// Whether the window is maximised (gpui's `is_maximized`); false where the system does not
+    /// tell (Wayland).
+    pub fn is_maximized(&self) -> bool {
+        let Some(n) = self.native else { return false };
+        let (mut state, mut unused) = (0.0, 0.0);
+        // SAFETY: a live native window; the kit writes both numbers.
+        let known = unsafe { sys::BK_window_wm_get(n, c"state".as_ptr(), &raw mut state, &raw mut unused) };
+        known != 0 && state == 3.0
+    }
+
+    /// The system's window menu (restore, move, size, minimise, maximise, close) at `position`
+    /// (logical pixels in this window; gpui's `show_window_menu`), once the current event's
+    /// listeners returned. Windows; elsewhere nothing happens.
+    pub fn show_window_menu(&self, position: crate::geometry::Point<Pixels>) {
+        let s = f64::from(self.scale);
+        self.request(c"sysmenu", (f64::from(position.x.0) * s).round(), (f64::from(position.y.0) * s).round());
+    }
+
+    /// The colour of the system frame's border and title bar where the system takes one
+    /// (Windows 11); a dark colour also gives the frame the system's dark style (Windows 10 and
+    /// 11). Alpha is ignored. `None`: the system's colours. Elsewhere nothing happens.
+    pub fn set_frame_color(&self, color: Option<crate::color::Rgba>) {
+        let channel = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
+        let rgb = color.map_or(-1.0, |c| f64::from((channel(c.r) << 16) | (channel(c.g) << 8) | channel(c.b)));
+        self.request(c"frame_color", rgb, 0.0);
+    }
+
+    fn request(&self, key: &'static CStr, a: f64, b: f64) {
+        if let Some(n) = self.native {
+            window_request(n, key, a, b);
+        }
+    }
+
+    /// Tells the host where the [`WindowControlArea::Max`] element is (Windows 11's snap layouts).
+    fn send_caption_max(&mut self, frame: &Frame) {
+        let Some(n) = self.native else { return };
+        let s = self.scale;
+        let rect = frame.nodes.iter().enumerate()
+            .find(|&(i, _)| frame.el(i).and_then(|e| e.listeners.as_deref())
+                .is_some_and(|l| l.control_area == Some(WindowControlArea::Max)))
+            .map_or([0; 4], |(_, node)| {
+                let b = node.bounds;
+                [(b.origin.x * s).round() as i32, (b.origin.y * s).round() as i32,
+                 (b.size.width * s).round() as i32, (b.size.height * s).round() as i32]
+            });
+        if rect != self.caption_max {
+            self.caption_max = rect;
+            // SAFETY: a live native window; plain numbers.
+            unsafe {
+                sys::BK_window_wm(n, c"caption_max_pos".as_ptr(), f64::from(rect[0]), f64::from(rect[1]));
+                sys::BK_window_wm(n, c"caption_max_size".as_ptr(), f64::from(rect[2]), f64::from(rect[3]));
+            }
+        }
+    }
+
+    /// The [`WindowControlArea`] a press of `button` at the end of `path` lands in: the nearest
+    /// element along the path, from the deepest, that has an area or takes the press itself.
+    fn control_area_at(&self, path: &[Key], button: MouseButton) -> Option<WindowControlArea> {
+        let f = self.frame.as_ref()?;
+        path.iter().rev()
+            .filter_map(|k| f.by_key().get(k).and_then(|&i| f.el(i)).and_then(|e| e.listeners.as_deref()))
+            .find(|l| l.control_area.is_some() || l.takes_press(button))
+            .and_then(|l| l.control_area)
+    }
+
+    /// What a system title bar does with a press on a [`WindowControlArea::Drag`] element.
+    fn title_bar_press(&self, e: &MouseDownEvent) {
+        match (e.button, e.click_count) {
+            (MouseButton::Left, 1) => self.start_window_move(),
+            (MouseButton::Left, _) => self.zoom_window(),
+            (MouseButton::Right, _) => self.show_window_menu(e.position),
+            _ => {}
+        }
+    }
+
     /// The `.id()` of the focused element, if any.
     pub fn focused_id(&self) -> Option<&str> {
         self.state.focused_id.as_deref()
@@ -1294,7 +1444,9 @@ impl Window {
         // `@container`: sizes changed under a query: render once more
         let container_changed = self.caches.after_layout(&frame);
         let bounds_moved = self.read_bounds_moved(&frame);
-        if bounds_moved && self.bounds_chain < 3 {
+        // lay out again before painting and placing the kit's widgets, so a frame laid out with
+        // stale bounds or container sizes is never shown (nor its widgets hit-tested)
+        if (bounds_moved || container_changed) && self.bounds_chain < 3 {
             self.bounds_chain += 1;
             self.frame = Some(frame);
             crate::hooks::end();
@@ -1331,7 +1483,11 @@ impl Window {
         if let Some(t) = frame.title.clone() {
             self.set_window_title(&t);
         }
+        if self.client_titlebar {
+            self.send_caption_max(&frame);
+        }
         self.frame = Some(frame);
+        self.open_pending_popup();
         self.update_hover(app, false);
         drop(_rest);
         prof::frame_done();
@@ -1356,9 +1512,10 @@ impl Window {
     /// Call the listeners `pick` selects, from element `key` up to the root.
     /// The frame is moved out of the window meanwhile, so listeners can take
     /// `&mut Window` while the frame lends them out: no copies, no `Rc`.
+    /// Returns false when a listener stopped the propagation.
     fn emit<E: 'static>(&mut self, app: &mut App, key: Key, e: &E,
-                        pick: impl Fn(&Listeners) -> Vec<&Listener<E>>) {
-        let Some(frame) = self.frame.take() else { return };
+                        pick: impl Fn(&Listeners) -> Vec<&Listener<E>>) -> bool {
+        let Some(frame) = self.frame.take() else { return true };
         app.propagate = true;
         let mut cur = frame.by_key().get(&key).copied();
         'up: while let Some(i) = cur {
@@ -1372,14 +1529,17 @@ impl Window {
             }
             cur = frame.nodes[i].parent;
         }
+        let propagated = app.propagate;
         app.propagate = true;
         if self.frame.is_none() {
             self.frame = Some(frame);
         }
+        propagated
     }
 
     fn update_hover(&mut self, app: &mut App, fire: bool) {
         let path = self.path_at(self.pointer.0, self.pointer.1);
+        self.sync_tip(&path);
         // cursor of the deepest element that sets one; also under the same elements, whose style
         // may have changed since (a Game View hiding the cursor while the game locks it)
         if let Some(f) = &self.frame {
@@ -1444,6 +1604,10 @@ impl Window {
     }
 
     fn dispatch(&mut self, ev: RawEvent, app: &mut App) {
+        if ev.kind == sys::BK_EV_CALL {
+            self.menu_picked(ev.a, app);
+            return;
+        }
         if ev.node != self.canvas {
             self.widget_event(ev, app);
             return;
@@ -1482,9 +1646,14 @@ impl Window {
                 self.dirty = true;
                 let e = MouseDownEvent { button, position: point(px(x), px(y)), modifiers,
                                          click_count: if ev.kind == sys::BK_EV_DOUBLE { 2 } else { 1 } };
-                if let Some(&deepest) = path.last() {
-                    self.emit(app, deepest, &e, |l| l.mouse_down.iter()
-                        .filter(|(b, _)| b.is_none_or(|b| b == button)).map(|(_, f)| f).collect());
+                let area = if self.client_titlebar { self.control_area_at(&path, button) } else { None };
+                let propagated = match path.last() {
+                    Some(&deepest) => self.emit(app, deepest, &e, |l| l.mouse_down.iter()
+                        .filter(|(b, _)| b.is_none_or(|b| b == button)).map(|(_, f)| f).collect()),
+                    None => true,
+                };
+                if propagated && area == Some(WindowControlArea::Drag) {
+                    self.title_bar_press(&e);
                 }
             }
             sys::BK_EV_RELEASE => {

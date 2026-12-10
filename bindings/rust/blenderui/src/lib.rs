@@ -133,11 +133,11 @@ pub use element::*;
 pub use list::{uniform_list, UniformList};
 pub use events::*;
 pub use geometry::{point, px, relative, rems, size, Bounds, Length, Pixels, Point, Rems, Size};
-pub use paint::{dmabuf_feedback, image_stats, set_image_budget, Animation, DmaBufFeedback, DmaBufPlane, Image, MemoryState, Painter};
+pub use paint::{dmabuf_feedback, image_stats, set_image_budget, Animation, DmaBufFeedback, DmaBufPlane, Image, MemoryState, Painter, TextAnchor};
 pub use video::{Video, VideoState};
 pub use styled::{FontWeight, StyleBlock, Styled};
 pub use window::*;
-pub use window_kind::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions, WindowDecorations, WindowKind};
+pub use window_kind::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions, WindowControlArea, WindowDecorations, WindowKind};
 
 /// Whether `class` names also work as Tailwind CSS v4 utilities (`p-4`,
 /// `md:hover:bg-sky-500/50` ...), compiled on first use. On by default;
@@ -324,8 +324,8 @@ pub mod prelude {
     pub use crate::events::*;
     pub use crate::geometry::{point, px, relative, rems, size, Bounds, Length, Pixels, Point, Rems, Size};
     pub use crate::html::*;
-    pub use crate::paint::{Image, Painter};
+    pub use crate::paint::{Image, Painter, TextAnchor};
     pub use crate::styled::{FontWeight, StyleBlock, Styled};
     pub use crate::window::*;
-    pub use crate::window_kind::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions, WindowDecorations, WindowKind};
+    pub use crate::window_kind::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions, WindowControlArea, WindowDecorations, WindowKind};
 }

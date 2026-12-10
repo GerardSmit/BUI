@@ -106,6 +106,35 @@ Every listener (and `render`) gets the `Window`. What it can do:
 | `set_vsync(false)` | Let animation frames run as fast as the CPU allows (for benchmarks) |
 | `is_gpu()` | Whether this window is drawing on the GPU right now |
 | `is_animating()`, `needs_render()` | Whether CSS animations are running, or a render is pending |
+| `open_menu(anchor, items, on_pick)` | Open a popup menu below an element or at a point (see below) |
+| `close_popups()`, `has_popup()` | Close every popup, or ask whether one is open |
+
+### Menus and tooltips
+
+`window.open_menu` opens Blender's own popup menu, drawn above everything in the window, form fields included. Rows can show a shortcut, a check box, be disabled, or open a submenu. `on_pick` gets the `id` of the row the user picked; nothing runs when the menu is dismissed.
+
+```rust
+div().id("file").child("File").on_click(cx.listener(|_, _: &ClickEvent, window, cx| {
+    let editor = cx.weak_entity();
+    let rows = [
+        PopupItem::action(0, "Open…").shortcut("Ctrl O"),
+        PopupItem::action(1, "Save").enabled(false),
+        PopupItem::Separator,
+        PopupItem::action(2, "Word Wrap").checked(true),
+        PopupItem::submenu("Recent", vec![PopupItem::action(3, "notes.txt")]),
+    ];
+    window.open_menu(PopupAnchor::Below("file"), &rows, move |id, _, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.run(id);
+            cx.notify();
+        });
+    });
+}))
+```
+
+`PopupAnchor::Below(id)` puts the menu under that element, left edges aligned, or above it when there is no room below; `PopupAnchor::At(e.position)` opens a context menu at the pointer. The menu opens at the window's next render.
+
+Any element's `.title("…")` is its tooltip: Blender's, after half a second with the pointer resting on it. A `\n` starts a dimmer second line.
 
 ### Animating from code
 

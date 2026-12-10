@@ -27,8 +27,33 @@ pub enum WindowDecorations {
     /// The system's frame.
     #[default]
     Server,
-    /// No frame: the app draws everything.
+    /// No frame: the app draws everything (no system resizing, snapping or shadow).
     Client,
+    /// The system's frame without its title bar, where the system lets the app draw the title bar
+    /// (Windows): the window still resizes, snaps, minimises and casts its shadow, and the app's
+    /// title bar moves it ([`WindowControlArea`], [`Window::start_window_move`]). Elsewhere (X11,
+    /// Wayland, macOS) the system's frame stays, as with [`WindowDecorations::Server`]; see
+    /// [`Window::client_titlebar`].
+    ///
+    /// [`Window::start_window_move`]: crate::Window::start_window_move
+    /// [`Window::client_titlebar`]: crate::Window::client_titlebar
+    ClientTitlebar,
+}
+
+/// What part of a client-drawn title bar an element is (gpui's `WindowControlArea`), set with
+/// [`Div::window_control_area`]. It acts in windows with [`Window::client_titlebar`] only.
+///
+/// [`Div::window_control_area`]: crate::Div::window_control_area
+/// [`Window::client_titlebar`]: crate::Window::client_titlebar
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowControlArea {
+    /// Moves the window as a title bar does: a left press on the element, or on a part of it
+    /// without pointer listeners of its own, starts a move, a double click maximises or restores,
+    /// a right press shows the window menu.
+    Drag,
+    /// The app's maximise button: on Windows 11 hovering it shows the system's snap layouts.
+    /// Its clicks are the app's, as for any element.
+    Max,
 }
 
 /// A layer-shell layer, bottom-most first.
@@ -109,10 +134,39 @@ impl WindowKind {
                 )),
             ),
         };
-        let frameless = decorations == WindowDecorations::Client || self == WindowKind::PopUp;
-        [first, second, frameless.then_some((c"override", 1.0, 0.0))]
-            .into_iter()
-            .flatten()
+        let frame = match self.frame(decorations) {
+            HostFrame::System => None,
+            HostFrame::NoTitlebar => Some((c"caption", 1.0, 0.0)),
+            HostFrame::None => Some((c"override", 1.0, 0.0)),
+        };
+        [first, second, frame].into_iter().flatten()
+    }
+
+    /// The frame a window of this kind and decoration asks for: a pop-up has none, whatever the
+    /// decoration.
+    pub(crate) fn frame(self, decorations: WindowDecorations) -> HostFrame {
+        match decorations {
+            _ if self == WindowKind::PopUp => HostFrame::None,
+            WindowDecorations::Server => HostFrame::System,
+            WindowDecorations::Client => HostFrame::None,
+            WindowDecorations::ClientTitlebar => HostFrame::NoTitlebar,
+        }
+    }
+}
+
+/// The frame the host gives a window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HostFrame {
+    System,
+    /// The system's frame, its title bar drawn by the app ("caption"; Windows only).
+    NoTitlebar,
+    None,
+}
+
+impl HostFrame {
+    /// Whether the app draws this frame's title bar on this platform.
+    pub(crate) const fn client_titlebar(self) -> bool {
+        matches!(self, HostFrame::NoTitlebar) && cfg!(windows)
     }
 }
 
@@ -144,6 +198,35 @@ mod tests {
             requests(WindowKind::Normal, WindowDecorations::Client),
             [(c"override", 1.0, 0.0)]
         );
+    }
+
+    #[test]
+    fn client_titlebar_keeps_the_frame_and_asks_for_the_caption() {
+        assert_eq!(
+            requests(WindowKind::Normal, WindowDecorations::ClientTitlebar),
+            [(c"caption", 1.0, 0.0)]
+        );
+        assert_eq!(
+            requests(WindowKind::Floating, WindowDecorations::ClientTitlebar),
+            [(c"topmost", 1.0, 0.0), (c"caption", 1.0, 0.0)]
+        );
+    }
+
+    #[test]
+    fn pop_up_has_no_frame_whatever_the_decoration() {
+        assert_eq!(
+            requests(WindowKind::PopUp, WindowDecorations::ClientTitlebar),
+            [(c"topmost", 1.0, 0.0), (c"override", 1.0, 0.0)]
+        );
+        assert!(!WindowKind::PopUp.frame(WindowDecorations::ClientTitlebar).client_titlebar());
+    }
+
+    #[test]
+    fn only_windows_draws_the_client_titlebar() {
+        let frame = |d| WindowKind::Normal.frame(d).client_titlebar();
+        assert_eq!(frame(WindowDecorations::ClientTitlebar), cfg!(windows));
+        assert!(!frame(WindowDecorations::Server));
+        assert!(!frame(WindowDecorations::Client));
     }
 
     #[test]

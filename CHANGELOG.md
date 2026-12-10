@@ -7,6 +7,27 @@ All notable changes to **blenderui** (BUI). The format follows
 ## [Unreleased]
 
 ### Added
+- **Title bars the app draws (Windows).** `WindowDecorations::ClientTitlebar` (Rust) / the `"caption"` window request
+  (C) keep the system frame (resizing on every edge, the shadow, Aero Snap, minimise and maximise) while the client
+  area covers the title bar; maximised, the content stays on the monitor and an auto-hide taskbar can still show.
+  The app's title bar uses `.window_control_area(WindowControlArea::Drag)` (a press moves the window, a double click
+  maximises, a right press shows the window menu) and `WindowControlArea::Max` on its maximise button (Windows 11's
+  snap layouts), or the calls behind them: `Window::start_window_move`, `minimize_window`, `zoom_window`,
+  `is_maximized`, `show_window_menu` (C: `"move"`, `"state"`, `"sysmenu"`, `"caption_max_pos"` /
+  `"caption_max_size"`). `Window::set_frame_color` / `"frame_color"` colour the 1px system border (Windows 11) and
+  give a dark colour the dark frame. X11, Wayland and macOS accept the requests and keep the system frame.
+- **Popup menus and tooltips from Rust.** `Window::open_menu(anchor, &[PopupItem], on_pick)` opens Blender's own
+  menu (shortcuts, check boxes, disabled rows, separators, submenus) below an element (`PopupAnchor::Below(id)`:
+  left-aligned, at least as wide, above it when there is no room) or at a point (`PopupAnchor::At`, context
+  menus), drawn above everything in the window, form fields included; `on_pick` gets the picked row's id on the UI
+  thread. `Window::close_popups`, `has_popup`. `.title(..)` now shows Blender's tooltip after its delay on any
+  element (page boxes and widgets), multi-line with `\n`. Tests: `App::menu_rows`, `simulate_menu_pick`,
+  `simulate_right_click`, `tooltip_visible`, and `set_tooltips` for headless windows (timed by `advance_clock`).
+  C: `BK_open_menu_below` (a menu under a host-drawn box) and `BK_node_set_tip` (the tooltip of the box under the
+  pointer in a node that draws many, such as a page canvas).
+- **Aligned canvas text (Rust).** `Painter::text_aligned(x, cy, text, size, TextAnchor, color)` centres a line on
+  `cy` and anchors its left edge, middle or right edge at `x` (`TextAnchor::Left`, `Center`, `Right`); the renderer
+  measures the string, so right-aligned and centred labels need no width estimate.
 - **Repaint without rebuild.** `Window::repaint` (Rust) draws a window again from its last layout and paint
   commands, without rendering the view: only the boxes of images whose pixels changed in place are redrawn and
   presented (`BK_canvas_damage_images` in C). `App::draw_damage` renders a headless window the way a native one
@@ -98,6 +119,13 @@ All notable changes to **blenderui** (BUI). The format follows
   reads the setting when it starts.
 
 ### Fixed
+- **A frame laid out before its `@container` queries resolved was shown (Rust).** A container query matches
+  against the container's size from the previous layout, so the first frame after a container appeared or changed
+  size used the wrong rules: it was painted, and the kit's widgets were placed and hit-tested, one frame out of
+  step with the page. The window now lays out again before painting, as it does for moved `read_bounds`.
+- **`WindowBounds::Maximized` opened the window minimised** (it asked for "state" 1, iconic, instead of 3).
+- **Window sizes on Windows** (`BK_window_set_size`, minimum and maximum sizes) use the window's own frame at its
+  monitor's DPI: a window without a frame or on a monitor with another scale gets the client size asked for.
 - **Crash at exit on Wayland:** `exit` on another thread closed libwayland-client while the event loop still called into
   it (SIGSEGV in about 1 of 15 benchmark exits). The library now stays loaded until the process ends.
 - **X11 frame pacing:** an animation frame is due one refresh after the previous frame started, so the render time is part

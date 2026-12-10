@@ -214,6 +214,25 @@ impl Default for BKCanvasItem {
     }
 }
 
+/// One row of a popup menu (`BKMenuSpec`); the kit copies text, shortcut and submenus.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct BKMenuSpec {
+    /// NULL or "-": a separator.
+    pub text: *const c_char,
+    pub icon: c_int,
+    pub shortcut: *const c_char,
+    /// -1 no check box, 0 / 1 off / on.
+    pub checked: c_int,
+    pub enabled: c_int,
+    /// Delivered back through `BKHost.emit` as `BK_EV_CALL` when the row is picked.
+    pub ref_: *mut c_void,
+    pub sub: *const BKMenuSpec,
+    pub nsub: c_int,
+    pub fn_: Option<unsafe extern "C" fn(data: *mut c_void)>,
+    pub data: *mut c_void,
+}
+
 /// Host callbacks of a context (`BKHost`).
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -410,6 +429,19 @@ unsafe extern "C" {
     pub fn BK_focus_node(ctx: *mut BKContext, n: *mut BKNode);
     pub fn BK_clipboard_get(ctx: *mut BKContext) -> *mut c_char;
     pub fn BK_clipboard_set(ctx: *mut BKContext, text: *const c_char);
+
+    // popup menus and tooltips
+    pub fn BK_open_menu_below(ctx: *mut BKContext, owner: *mut BKNode, items: *const BKMenuSpec, n: c_int,
+                              title: *const c_char, rect: *const c_int);
+    pub fn BK_close_popups(ctx: *mut BKContext);
+    pub fn BK_popup_count(ctx: *mut BKContext) -> c_int;
+    pub fn BK_popup(ctx: *mut BKContext, i: c_int) -> *mut BKNode;
+    pub fn BK_node_type(node: *const BKNode) -> *const c_char;
+    pub fn BK_menu_row_count(menu: *mut BKNode) -> c_int;
+    pub fn BK_menu_row_text(menu: *mut BKNode, i: c_int) -> *const c_char;
+    pub fn BK_menu_row_rect(menu: *mut BKNode, i: c_int, r_rect: *mut c_int);
+    pub fn BK_node_set_tip(node: *mut BKNode, text: *const c_char, rect: *const c_int);
+    pub fn BK_tooltip_visible(ctx: *mut BKContext) -> c_int;
 
     // native windows
     pub fn BK_window_supported() -> c_int;

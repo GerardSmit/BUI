@@ -72,6 +72,8 @@ pub(crate) struct WidgetSpec {
     pub items: Vec<String>,
     pub color: Option<Rgba>,
     pub placeholder: String,
+    /// The `title` attribute: the kit's tooltip ("description").
+    pub title: String,
     /// `<input live>`: on_input / on_change fire per keystroke (the kit's "live"), not on Enter or blur.
     pub live: bool,
     pub disabled: bool,
@@ -160,6 +162,7 @@ impl WidgetSpec {
             items: Vec::new(),
             color: None,
             placeholder: attr(attrs, "placeholder").unwrap_or("").to_owned(),
+            title: attr(attrs, "title").unwrap_or("").to_owned(),
             live: attr(attrs, "live").is_some(),
             disabled: attr(attrs, "disabled").is_some(),
             name: attr(attrs, "name").map(str::to_owned),
@@ -480,6 +483,9 @@ fn sync(n: *mut sys::BKNode, old: Option<&WidgetSpec>, spec: &WidgetSpec) {
         }
         if old.is_none_or(|o| o.placeholder != spec.placeholder) && !spec.placeholder.is_empty() {
             set_str(c"placeholder", &spec.placeholder);
+        }
+        if old.map_or(!spec.title.is_empty(), |o| o.title != spec.title) {
+            set_str(c"description", &spec.title);
         }
         if old.is_none_or(|o| o.live != spec.live) && matches!(spec.kind, WKind::Text { .. } | WKind::TextArea) {
             set_num(c"live", spec.live as i32 as f64);

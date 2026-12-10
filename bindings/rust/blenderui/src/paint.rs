@@ -439,7 +439,7 @@ enum Kind {
     Polygon,
     Arc { start: f32, extent: f32 },
     /// `start..end` of the painter's text arena (NUL-terminated there).
-    Text { start: u32, size: f32, flags: i32 },
+    Text { start: u32, size: f32, flags: i32, anchor: i32 },
     Image(Arc<Image>),
     /// A file by path (`start..` of the text arena, NUL-terminated), fitted
     /// into the box by `fit` (`sys::BK_FIT_*`); animations play (`frame` 0)
@@ -485,6 +485,18 @@ struct Item {
     coords: Coords,
     fill: Rgba,
     clip: Option<Bounds<f32>>,
+}
+
+/// Which point of a line of text [`Painter::text_aligned`] is given.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TextAnchor {
+    /// The text starts at the point.
+    #[default]
+    Left,
+    /// The text is centred on the point.
+    Center,
+    /// The text ends at the point.
+    Right,
 }
 
 /// Draws into a canvas display list, in logical pixels.
@@ -576,17 +588,35 @@ impl Painter {
         self.push(Kind::Arc { start, extent }, Self::corners(bounds), color.into());
     }
 
-    /// Text with its top-left at (x, y).
+    /// Text with its top-left at (x, y): the top of its capital letters.
     pub fn text(&mut self, x: f32, y: f32, text: &str, size: f32, color: impl Into<Rgba>) {
         self.styled_text(x, y, text, size, 0, color.into());
     }
 
+    /// One line of text whose capital letters are centred on the height `cy`,
+    /// with its left edge, centre or right edge at `x` (`anchor`). The text
+    /// engine places it from the width it draws, so right-aligned and centred
+    /// text needs no measuring.
+    pub fn text_aligned(&mut self, x: f32, cy: f32, text: &str, size: f32, anchor: TextAnchor, color: impl Into<Rgba>) {
+        let anchor = match anchor {
+            TextAnchor::Left => sys::BK_ANCHOR_W,
+            TextAnchor::Center => 0,
+            TextAnchor::Right => sys::BK_ANCHOR_E,
+        };
+        self.anchored_text(x, cy, text, size, 0, anchor, color.into());
+    }
+
     pub(crate) fn styled_text(&mut self, x: f32, y: f32, text: &str, size: f32, flags: i32, color: Rgba) {
+        self.anchored_text(x, y, text, size, flags, sys::BK_ANCHOR_N | sys::BK_ANCHOR_W, color);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn anchored_text(&mut self, x: f32, y: f32, text: &str, size: f32, flags: i32, anchor: i32, color: Rgba) {
         if !text.trim().is_empty() {
             let start = self.text.len() as u32;
             self.text.extend(text.bytes().filter(|&b| b != 0));
             self.text.push(0);
-            self.push(Kind::Text { start, size, flags }, Coords::Inline([x, y, 0.0, 0.0], 2), color);
+            self.push(Kind::Text { start, size, flags, anchor }, Coords::Inline([x, y, 0.0, 0.0], 2), color);
         }
     }
 
@@ -683,11 +713,11 @@ impl Painter {
                 ci.start = *start;
                 ci.extent = *extent;
             }
-            Kind::Text { start, size, flags } => {
+            Kind::Text { start, size, flags, anchor } => {
                 ci.type_ = sys::BK_ITEM_TEXT;
                 ci.size = size * scale;
                 (ci.family, ci.text_flags) = crate::text::family(*flags);
-                ci.anchor = sys::BK_ANCHOR_N | sys::BK_ANCHOR_W;
+                ci.anchor = *anchor;
                 ci.text = self.text[*start as usize..].as_ptr().cast();
             }
             Kind::Image(img) => {
@@ -785,10 +815,10 @@ impl Painter {
                 Kind::Line { width } => (2u8, width.to_bits()).hash(h),
                 Kind::Polygon => 3u8.hash(h),
                 Kind::Arc { start, extent } => (4u8, start.to_bits(), extent.to_bits()).hash(h),
-                Kind::Text { start, size, flags } => {
+                Kind::Text { start, size, flags, anchor } => {
                     let t = &self.text[*start as usize..];
                     let end = t.iter().position(|&b| b == 0).unwrap_or(t.len());
-                    (5u8, &t[..end], size.to_bits(), flags).hash(h)
+                    (5u8, &t[..end], size.to_bits(), flags, anchor).hash(h)
                 }
                 Kind::Image(img) => (6u8, Arc::as_ptr(img) as usize).hash(h),
                 Kind::File { start, fit, frame } => (7u8, self.arena_str(*start), fit, frame).hash(h),
