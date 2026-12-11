@@ -111,7 +111,7 @@ Every listener (and `render`) gets the `Window`. What it can do:
 
 ### Menus and tooltips
 
-`window.open_menu` opens Blender's own popup menu, drawn above everything in the window, form fields included. Rows can show a shortcut, a check box, be disabled, or open a submenu. `on_pick` gets the `id` of the row the user picked; nothing runs when the menu is dismissed.
+`window.open_menu` opens Blender's own popup menu, drawn above everything in the window, form fields included. Rows can show a shortcut, a check box (`.checked(on)`, a setting of its own) or a radio mark (`.radio(on)`, one choice of several), be disabled, or open a submenu; `PopupItem::heading("…")` names the rows under it and is never picked. `on_pick` gets the `id` of the row the user picked; nothing runs when the menu is dismissed.
 
 ```rust
 div().id("file").child("File").on_click(cx.listener(|_, _: &ClickEvent, window, cx| {
@@ -134,7 +134,7 @@ div().id("file").child("File").on_click(cx.listener(|_, _: &ClickEvent, window, 
 
 `PopupAnchor::Below(id)` puts the menu under that element, left edges aligned, or above it when there is no room below; `PopupAnchor::At(e.position)` opens a context menu at the pointer. The menu opens at the window's next render.
 
-Any element's `.title("…")` is its tooltip: Blender's, after half a second with the pointer resting on it. A `\n` starts a dimmer second line.
+Any element's `.title("…")` is its tooltip: Blender's, after half a second with the pointer resting on it. A `\n` starts a dimmer second line. A shown tooltip follows its title as it changes (a timer, a live count) without hiding.
 
 ### Animating from code
 

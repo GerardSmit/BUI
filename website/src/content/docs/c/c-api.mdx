@@ -252,8 +252,8 @@ BK_custom_set(node, &cls, my_data);
 
 | Area | API |
 | --- | --- |
-| Menus and pie menus | `BK_open_menu`, `BK_open_pie`, `BK_menubutton_set_items`, all from a `BKMenuSpec` array; both open at the pointer or at a given point. `BK_open_menu_below` opens a menu under a box the host draws itself (left-aligned, at least as wide, above it when there is no room) |
-| Tooltips | A node's `"description"` is its tooltip, shown after Blender's delay; `BK_node_set_tip` gives a node that draws many boxes (a page canvas) the tip and box under the pointer |
+| Menus and pie menus | `BK_open_menu`, `BK_open_pie`, `BK_menubutton_set_items`, all from a `BKMenuSpec` array; both open at the pointer or at a given point. `BK_open_menu_below` opens a menu under a box the host draws itself (left-aligned, at least as wide, above it when there is no room). A row's `checked` is -1 for none, 0 / 1 for a check box, `BK_MENU_RADIO_OFF` / `BK_MENU_RADIO_ON` for one choice of several, or `BK_MENU_HEADING` for a heading that is never picked. `BK_node_set_clip` limits a widget's drawing and clicks to the part inside the box that holds it |
+| Tooltips | A node's `"description"` is its tooltip, shown after Blender's delay; `BK_node_set_tip` gives a node that draws many boxes (a page canvas) the tip and box under the pointer, and `BK_node_update_tip` changes that box's text without hiding a shown tip |
 | Hit test | `BK_hit_at(ctx, x, y)`: the interactive node under a point, or `NULL` |
 | Canvas | `BK_canvas_set_item`, `add_item`, `put_item`, `truncate`, `delete`, `raise` |
 | Text areas | `BK_textarea_insert`, `delete`, `caret`, `selection`, `set_spans` (coloured ranges), `index_at`, `see` |
