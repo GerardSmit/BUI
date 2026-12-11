@@ -388,7 +388,10 @@ Layout is computed with [taffy](https://github.com/DioxusLabs/taffy):
 - **Scroll snapping**: `scroll-snap-type` (`x` / `y` / `both`, `mandatory` /
   `proximity`) and `scroll-snap-align` on the children.
 - **Overflow**: `hidden` / `clip` clip, `scroll` / `auto` scroll with the
-  wheel (Shift for horizontal) and show overlay scrollbars.
+  wheel (Shift for horizontal) and show overlay scrollbars. On Windows,
+  native apps multiply the system's lines per notch by the container's
+  `line-height`. Setting the line count to zero disables vertical wheel
+  scrolling. Page mode moves one visible container height per notch.
 - **Lists**: `list-style-type` (`disc`, `circle`, `square`, `decimal`,
   `lower-alpha`, `upper-roman` ...), `list-style-position`, `<ol start>`.
 - **`<details>` / `<summary>`**: clicking the summary toggles the details
@@ -437,6 +440,10 @@ gets `on_click`.
 
 Positions are logical pixels. Clicking an element focuses it; key events go
 to the focused element and bubble up. `cx.stop_propagation()` stops bubbling.
+
+If a native field leaves a wheel event unhandled, its parent can scroll.
+`on_scroll_wheel` receives the raw `delta` in wheel notches, including
+fractions from high-resolution devices. Positive values scroll up.
 
 ## Images
 

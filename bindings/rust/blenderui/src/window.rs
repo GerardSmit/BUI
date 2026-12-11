@@ -24,6 +24,8 @@ use crate::widgets::{WKind, Widgets};
 use blenderui_sys as sys;
 
 mod popup;
+#[cfg(test)]
+mod wheel_tests;
 pub use popup::{MenuMark, MenuRow, PopupAnchor, PopupItem};
 
 // ==========================================================================
@@ -1036,6 +1038,7 @@ impl Window {
             sys::BK_geom_set(canvas, c"relwidth".as_ptr(), 1.0);
             sys::BK_geom_set(canvas, c"relheight".as_ptr(), 1.0);
             sys::BK_set_num(canvas, c"events".as_ptr(), 1.0);
+            sys::BK_set_num(canvas, c"wheelevents".as_ptr(), 1.0);
             let ctx = sys::BK_context_new(root);
             sys::BK_context_set_host(ctx, &kit_host(id));
             let mut win = Window {
@@ -1678,14 +1681,17 @@ impl Window {
                 }
             }
             sys::BK_EV_WHEEL => {
-                let (modifiers, _) = self.pointer_event(&ev.text);
-                let (px_, py_) = self.pointer;
+                // Native widgets can receive the last motion, leaving the canvas pointer stale.
+                let mut fields = ev.text.split_ascii_whitespace().map(|s| s.parse::<i32>().unwrap_or(0));
+                let modifiers = Modifiers::from_kit(fields.next().unwrap_or(0));
+                let mut coord = || fields.next().unwrap_or(0) as f32 / self.scale;
+                let (px_, py_) = (coord(), coord());
                 let e = ScrollWheelEvent { position: point(px(px_), px(py_)), delta: ev.a as f32, modifiers };
                 let path = self.path_at(px_, py_);
                 if let Some(&deepest) = path.last() {
                     self.emit(app, deepest, &e, |l| l.scroll.iter().collect());
                 }
-                self.scroll_by(&path, -(ev.a as f32) * 40.0, modifiers.shift);
+                self.scroll_by(&path, -e.delta, modifiers.shift, self.wheel_lines());
             }
             sys::BK_EV_KEY | sys::BK_EV_KEYRELEASE => {
                 let mut parts = ev.text.splitn(2, '\t');
@@ -1729,18 +1735,38 @@ impl Window {
         }
     }
 
+    /// Read on demand so changing the system preference takes effect in open windows.
+    fn wheel_lines(&self) -> Option<u32> {
+        let n = self.native?;
+        let (mut lines, mut unused) = (0.0, 0.0);
+        // SAFETY: a live native window and two writable numbers.
+        let known = unsafe { sys::BK_window_wm_get(n, c"wheel_lines".as_ptr(), &raw mut lines, &raw mut unused) };
+        (known != 0).then_some(lines as u32)
+    }
+
     /// Scroll the innermost scroll container along `path` that can move.
-    fn scroll_by(&mut self, path: &[Key], dy: f32, horizontal: bool) {
+    fn scroll_by(&mut self, path: &[Key], notches: f32, horizontal: bool, lines: Option<u32>) {
         let Some(f) = &self.frame else { return };
         for key in path.iter().rev() {
             let Some(&i) = f.by_key().get(key) else { continue };
             let n = &f.nodes[i];
             let (rx, ry) = n.scroll_range;
-            let (sx, sy) = n.scroll_pos;
+            if rx <= 0.0 && ry <= 0.0 {
+                continue;
+            }
+            // Native input can deliver many deltas before the next layout.
+            let (sx, sy) = self.state.scroll.get(key).copied().unwrap_or(n.scroll_pos);
+            let (sx, sy) = (sx.clamp(0.0, rx), sy.clamp(0.0, ry));
             let (nx, ny) = if horizontal || ry <= 0.0 {
-                ((sx + dy).clamp(0.0, rx), sy)
+                ((sx + notches * 40.0).clamp(0.0, rx), sy)
             } else {
-                (sx, (sy + dy).clamp(0.0, ry))
+                let page = n.bounds.size.height;
+                let step = match lines {
+                    Some(u32::MAX) => page, // WHEEL_PAGESCROLL
+                    Some(count) => (count as f32 * self.caches.styles[n.style].line_px()).min(page),
+                    None => 40.0,
+                };
+                (sx, (sy + notches * step).clamp(0.0, ry))
             };
             let (nx, ny) = snap(f, &self.caches.styles, i, (sx, sy), (nx, ny));
             if (nx, ny) != (sx, sy) {
@@ -1831,9 +1857,9 @@ fn snap(f: &crate::layout::Frame, styles: &crate::layout::StyleStore, i: usize, 
             }
             let b = f.nodes[k].bounds;
             let (start, len, vstart) = if axis == 0 {
-                (b.origin.x + cur, b.size.width, view.origin.x)
+                (b.origin.x + n.scroll_pos.0, b.size.width, view.origin.x)
             } else {
-                (b.origin.y + cur, b.size.height, view.origin.y)
+                (b.origin.y + n.scroll_pos.1, b.size.height, view.origin.y)
             };
             let rel = start - vstart;
             let p = match align {

@@ -61,7 +61,7 @@ impl ClickEvent {
 #[derive(Clone, Debug)]
 pub struct ScrollWheelEvent {
     pub position: Point<Pixels>,
-    /// Lines: positive scrolls the content up (wheel away from the user).
+    /// Wheel notches, including fractions. Positive scrolls the content up.
     pub delta: f32,
     pub modifiers: Modifiers,
 }

@@ -803,6 +803,7 @@ static const struct {
     {"square", NF_SQUARE, false},      {"directory", NF_DIRECTORY, false},
     {"line", NF_LINE, false},          {"bold", NF_BOLD, true},
     {"events", NF_EVENTS, false},      {"nopropagate", NF_NOPROPAGATE, true},
+    {"wheelevents", NF_WHEEL_EVENTS, false},
     {"viewevents", NF_VIEWEVENTS, false}, {"noscrollbar", NF_NOSCROLLBAR, true},
     {"opaque", NF_OPAQUE, false},
     {"html", NF_HTML, true}, /* Chrome's form-control look (kit_widgets.c) */
@@ -2945,7 +2946,7 @@ static BKNode *deepest(BKNode *n, int x, int y)
   return n;
 }
 
-static int in_BK_wheel(BKContext *ctx, int x, int y, int delta, int mods)
+static int in_BK_wheel(BKContext *ctx, int x, int y, int delta, int mods, float notches)
 {
   hide_tooltip(ctx);
   BKNode *target = hit_all(ctx, x, y);
@@ -2958,6 +2959,14 @@ static int in_BK_wheel(BKContext *ctx, int x, int y, int delta, int mods)
     }
     BKEvent e = make_event(ctx, n, x, y, mods);
     e.delta = delta;
+    /* A host canvas also receives wheel input over a child that didn't use it.
+     * The last motion event may belong to a different node, so include the position. */
+    if (n->flags & NF_WHEEL_EVENTS) {
+      char buf[64];
+      snprintf(buf, sizeof(buf), "%d %d %d", mods, e.lx, e.ly);
+      bk_emit(n, BK_EV_WHEEL, buf, notches, 0);
+      return 1;
+    }
     if (n == target) {
       bk_event(n, BK_EV_WHEEL, mods, &e);
     }
@@ -3447,9 +3456,14 @@ int BK_motion(BKContext *ctx, int x, int y, int mods)
   INPUT_ENTRY(in_BK_motion(ctx, x, y, mods));
 }
 
+static int wheel_input(BKContext *ctx, int x, int y, int delta, int mods, float notches)
+{
+  INPUT_ENTRY(in_BK_wheel(ctx, x, y, delta, mods, notches));
+}
+
 int BK_wheel(BKContext *ctx, int x, int y, int delta, int mods)
 {
-  INPUT_ENTRY(in_BK_wheel(ctx, x, y, delta, mods));
+  return wheel_input(ctx, x, y, delta, mods, (float)delta);
 }
 
 int BK_key(BKContext *ctx, const char *text, const char *keysym, int mods)
@@ -3476,10 +3490,10 @@ int BK_scroll(BKContext *ctx, int x, int y, float dx, float dy, int mods)
   }
   int r = 0;
   if (dy != 0.0f) {
-    r |= BK_wheel(ctx, x, y, dy > 0.0f ? 1 : -1, mods);
+    r |= wheel_input(ctx, x, y, dy > 0.0f ? 1 : -1, mods, dy);
   }
   if (dx != 0.0f) { /* X11's buttons 6 / 7: Shift + wheel, left = up */
-    r |= BK_wheel(ctx, x, y, dx > 0.0f ? -1 : 1, mods | BK_SHIFT);
+    r |= wheel_input(ctx, x, y, dx > 0.0f ? -1 : 1, mods | BK_SHIFT, -dx);
   }
   return r;
 }

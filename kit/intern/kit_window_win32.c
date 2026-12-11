@@ -1667,6 +1667,14 @@ void BK_window_wm(BKWindow *win, const char *key, double a, double b)
 int BK_window_wm_get(BKWindow *win, const char *key, double *r_a, double *r_b)
 {
   *r_a = *r_b = 0.0;
+  if (!strcmp(key, "wheel_lines")) {
+    UINT lines;
+    if (!SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0)) {
+      return 0;
+    }
+    *r_a = lines;
+    return 1;
+  }
   if (!strcmp(key, "screen")) {
     *r_a = GetSystemMetrics(SM_CXSCREEN);
     *r_b = GetSystemMetrics(SM_CYSCREEN);

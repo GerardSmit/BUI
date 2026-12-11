@@ -4,7 +4,7 @@ description: Block flow, wrapping text, flexbox, grid with named areas, tables, 
 section: Rust
 order: 55
 languages: ["rust"]
-sources: ["docs/rust.md", "bindings/rust/blenderui/src/layout.rs", "bindings/rust/blenderui/src/style.rs", "bindings/rust/blenderui/tests/headless.rs", "bindings/rust/blenderui/tests/modern_css.rs", "bindings/rust/blenderui/tests/effects.rs", "bindings/rust/blenderui/Cargo.toml"]
+sources: ["docs/rust.md", "bindings/rust/blenderui/src/layout.rs", "bindings/rust/blenderui/src/style.rs", "bindings/rust/blenderui/src/window.rs", "kit/intern/kit_core.c", "kit/intern/kit_window_win32.c", "bindings/rust/blenderui/tests/headless.rs", "bindings/rust/blenderui/tests/modern_css.rs", "bindings/rust/blenderui/tests/effects.rs", "bindings/rust/blenderui/Cargo.toml"]
 ---
 
 Getting boxes to sit where you want is most of UI work. **BUI lays out your elements with the CSS layout rules**: block flow, flexbox, grid and tables, following the W3C specs. Under the hood it's [taffy](https://github.com/DioxusLabs/taffy), the Rust layout engine, with BUI's own line boxes and tables on top.
@@ -105,6 +105,10 @@ One simplification: columns are sized from their widest *single-line* content, a
 - `overflow: hidden` and `clip` clip their content.
 - `overflow: scroll` and `auto` scroll with the mouse wheel (hold <Kbd>Shift</Kbd> to scroll sideways) and show overlay scrollbars.
 - Give a scroll container an `.id(...)` and its scroll position survives re-renders. Read or set it from code with `window.scroll_offset(id)` and `window.set_scroll_offset(id, x, y)`.
+
+On Windows, each wheel notch scrolls the number of lines you chose in your mouse settings. BUI measures a line using the container's `line-height`. A line count of zero turns off vertical wheel scrolling. If you choose one screen at a time, each notch moves by the container's visible height.
+
+You can keep the pointer over a native field while you scroll. If the field doesn't use the wheel, the parent container gets the event. An [`on_scroll_wheel` listener](../events/) receives the raw `delta` in notches, including fractions of a notch.
 
 ### Scroll snapping
 

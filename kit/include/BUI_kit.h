@@ -735,8 +735,10 @@ int BK_release(BKContext *ctx, int x, int y, int mods);
 int BK_motion(BKContext *ctx, int x, int y, int mods);
 int BK_wheel(BKContext *ctx, int x, int y, int delta, int mods);
 /* Precise scrolling (touchpads, tilt wheels): dx, dy in wheel notches,
- * dx > 0 right, dy > 0 up. Custom nodes receive the deltas as they are;
- * other widgets get BK_wheel steps (horizontal ones as Shift + wheel). */
+ * dx > 0 right, dy > 0 up. Custom nodes receive the deltas as they are.
+ * A host canvas with "wheelevents" receives unconsumed BK_EV_WHEEL input from
+ * its subtree with fractional notches in a and "mods local_x local_y" in ref.
+ * Other widgets get BK_wheel steps (horizontal ones as Shift + wheel). */
 int BK_scroll(BKContext *ctx, int x, int y, float dx, float dy, int mods);
 int BK_key(BKContext *ctx, const char *text, const char *keysym, int mods);
 int BK_context_menu(BKContext *ctx, int x, int y, int mods);
@@ -896,7 +898,8 @@ void *BK_window_handle(BKWindow *win);       /* HWND / X11 Window / NSWindow * *
  *                                 < 0: the system's.
  * Minimise, maximise and restore are "state" 1, 3 and 0; wm_get("state") reports them. */
 void BK_window_wm(BKWindow *win, const char *key, double a, double b);
-/* Queries: "pos", "state" (as "state" above), "screen" (w, h), "pointer" (x, y), "scale". */
+/* Queries: "pos", "state" (as "state" above), "screen" (w, h), "pointer" (x, y), "scale",
+ * "wheel_lines" (Windows lines per notch, 0 disables scrolling, UINT_MAX for a page). */
 int BK_window_wm_get(BKWindow *win, const char *key, double *r_a, double *r_b);
 /* Message loop: run until every window is closed (or BK_window_quit). */
 void BK_window_run(void);

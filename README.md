@@ -1377,7 +1377,9 @@ What's in the box:
   wrapping text, flexbox and grid (every property, including
   `grid-template-areas` and named lines), tables, `relative` / `absolute` /
   `fixed` positioning (fixed boxes are placed against the window), scrolling,
-  and bidirectional text.
+  and bidirectional text. On Windows, scroll containers follow your mouse
+  wheel settings even when the pointer rests over a field that doesn't use
+  the wheel.
 - **CSS**: selectors level 4, nesting, `@layer` / `@media` / `@supports` /
   `@scope` / `@container` / `@font-face` / `@property`, `var()` and `env()`,
   every math function, CSS Color 4 and 5.
