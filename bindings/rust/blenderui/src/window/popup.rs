@@ -29,18 +29,33 @@ pub enum PopupItem<'a> {
         label: Cow<'a, str>,
         /// Shown right-aligned (`Ctrl+S`); display only.
         shortcut: Option<Cow<'a, str>>,
-        /// `Some`: a check box that is on or off.
-        checked: Option<bool>,
+        /// `Some`: a check box or a radio mark, on or off.
+        mark: Option<MenuMark>,
         enabled: bool,
     },
     /// A row that opens its rows beside it.
     Submenu { label: Cow<'a, str>, items: Vec<PopupItem<'a>>, enabled: bool },
+    /// The dimmed name of the rows under it, up to the next heading or separator; never picked.
+    Heading(Cow<'a, str>),
     Separator,
+}
+
+/// The mark at the start of an action row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuMark {
+    /// A setting of its own: a check box.
+    Check(bool),
+    /// One choice of several: a round mark with a dot on the chosen one.
+    Radio(bool),
 }
 
 impl<'a> PopupItem<'a> {
     pub fn action(id: usize, label: impl Into<Cow<'a, str>>) -> Self {
-        PopupItem::Action { id, label: label.into(), shortcut: None, checked: None, enabled: true }
+        PopupItem::Action { id, label: label.into(), shortcut: None, mark: None, enabled: true }
+    }
+
+    pub fn heading(label: impl Into<Cow<'a, str>>) -> Self {
+        PopupItem::Heading(label.into())
     }
 
     pub fn submenu(label: impl Into<Cow<'a, str>>, items: Vec<PopupItem<'a>>) -> Self {
@@ -58,9 +73,20 @@ impl<'a> PopupItem<'a> {
 
     /// A check box on an action row.
     #[must_use]
-    pub fn checked(mut self, on: bool) -> Self {
-        if let PopupItem::Action { checked, .. } = &mut self {
-            *checked = Some(on);
+    pub fn checked(self, on: bool) -> Self {
+        self.mark(MenuMark::Check(on))
+    }
+
+    /// A radio mark on an action row: `on` for the chosen one of its choices.
+    #[must_use]
+    pub fn radio(self, on: bool) -> Self {
+        self.mark(MenuMark::Radio(on))
+    }
+
+    #[must_use]
+    pub fn mark(mut self, to: MenuMark) -> Self {
+        if let PopupItem::Action { mark, .. } = &mut self {
+            *mark = Some(to);
         }
         self
     }
@@ -135,10 +161,15 @@ fn rows(items: &[PopupItem<'_>], strings: &mut Vec<CString>, levels: &mut Vec<Ve
     };
     items.iter().map(|it| match it {
         PopupItem::Separator => blank,
-        PopupItem::Action { id, label, shortcut, checked, enabled } => sys::BKMenuSpec {
+        PopupItem::Heading(label) => sys::BKMenuSpec { text: keep(label, strings), checked: sys::BK_MENU_HEADING, ..blank },
+        PopupItem::Action { id, label, shortcut, mark, enabled } => sys::BKMenuSpec {
             text: keep(label, strings),
             shortcut: shortcut.as_deref().map_or(std::ptr::null(), |s| keep(s, strings)),
-            checked: checked.map_or(-1, c_int::from),
+            checked: match mark {
+                None => -1,
+                Some(MenuMark::Check(on)) => c_int::from(*on),
+                Some(MenuMark::Radio(on)) => if *on { sys::BK_MENU_RADIO_ON } else { sys::BK_MENU_RADIO_OFF },
+            },
             enabled: c_int::from(*enabled),
             // the row's id travels as the (never dereferenced) ref; 0 would be "no ref"
             ref_: id.wrapping_add(1) as *mut c_void,
@@ -261,11 +292,17 @@ impl Window {
         if same {
             return;
         }
+        // The same element with a new title or box (a live count, a growing label) keeps its tip.
+        let same_element = matches!((&self.popups.tip, &now), (Some((k0, ..)), Some((k, ..))) if k0 == k);
         let text = now.as_ref().map(|(_, t, _)| CString::new(t.replace('\0', "")).unwrap_or_default());
+        let (text, rect) = (text.as_ref().map_or(std::ptr::null(), |c| c.as_ptr()), now.as_ref().map_or(std::ptr::null(), |(_, _, r)| r.as_ptr()));
         // SAFETY: the window's live canvas; the kit copies the text and the box.
         unsafe {
-            sys::BK_node_set_tip(self.canvas, text.as_ref().map_or(std::ptr::null(), |c| c.as_ptr()),
-                                 now.as_ref().map_or(std::ptr::null(), |(_, _, r)| r.as_ptr()));
+            if same_element {
+                sys::BK_node_update_tip(self.canvas, text, rect);
+            } else {
+                sys::BK_node_set_tip(self.canvas, text, rect);
+            }
         }
         self.popups.tip = now.map(|(k, t, r)| (k, t.to_owned(), r));
     }

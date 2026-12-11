@@ -3,7 +3,7 @@
 //! reconciled by key across renders and placed where layout put it.
 
 use std::collections::HashMap;
-use std::ffi::{CStr, CString};
+use std::ffi::{c_int, CStr, CString};
 
 use crate::color::{parse_color, Rgba};
 use crate::element::{AnyElement, Div};
@@ -380,12 +380,20 @@ impl Widgets {
                 let i = c.intersect(&b);
                 i.size.width > 0.0 && i.size.height > 0.0
             });
+            // A widget partly scrolled or squeezed out of its box draws (and is hit) only inside it.
+            let clip_px = clip.filter(|c| !contains(c, &b)).map(|c| {
+                let (x0, y0) = ((c.origin.x * scale).round(), (c.origin.y * scale).round());
+                let (x1, y1) = (((c.origin.x + c.size.width) * scale).round(), ((c.origin.y + c.size.height) * scale).round());
+                [x0 as c_int, y0 as c_int, (x1 - x0).max(0.0) as c_int, (y1 - y0).max(0.0) as c_int]
+            });
+            // SAFETY: our live node; the kit copies the clip.
             unsafe {
                 sys::BK_geom_set(w.node, c"x".as_ptr(), (b.origin.x * scale).round() as f64);
                 sys::BK_geom_set(w.node, c"y".as_ptr(), (b.origin.y * scale).round() as f64);
                 sys::BK_geom_set(w.node, c"width".as_ptr(), (b.size.width * scale).round() as f64);
                 sys::BK_geom_set(w.node, c"height".as_ptr(), (b.size.height * scale).round() as f64);
                 sys::BK_set_num(w.node, c"visible".as_ptr(), shown as i32 as f64);
+                sys::BK_node_set_clip(w.node, clip_px.as_ref().map_or(std::ptr::null(), |r| r.as_ptr()));
             }
             true
         });
@@ -394,7 +402,17 @@ impl Widgets {
     pub(crate) fn key_of(&self, node: *mut sys::BKNode) -> Option<Key> {
         self.nodes.iter().find(|(_, w)| w.node == node).map(|(k, _)| *k)
     }
+}
 
+/// Whether `outer` holds all of `inner`.
+fn contains(outer: &Bounds<f32>, inner: &Bounds<f32>) -> bool {
+    inner.origin.x >= outer.origin.x
+        && inner.origin.y >= outer.origin.y
+        && inner.origin.x + inner.size.width <= outer.origin.x + outer.size.width
+        && inner.origin.y + inner.size.height <= outer.origin.y + outer.size.height
+}
+
+impl Widgets {
     /// The control's current value, as an HTML `change` event sees it.
     pub(crate) fn read(&self, key: Key) -> ChangeEvent {
         let Some(w) = self.nodes.get(&key) else { return ChangeEvent::default() };

@@ -24,7 +24,7 @@ use crate::widgets::{WKind, Widgets};
 use blenderui_sys as sys;
 
 mod popup;
-pub use popup::{MenuRow, PopupAnchor, PopupItem};
+pub use popup::{MenuMark, MenuRow, PopupAnchor, PopupItem};
 
 // ==========================================================================
 // Entities

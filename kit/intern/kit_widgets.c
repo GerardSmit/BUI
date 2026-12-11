@@ -2758,7 +2758,7 @@ static void dropdown_activate(BKNode *n)
     items[i].data = (void *)(intptr_t)i; /* picked index (handled by the menu) */
     if (html && items[i].text && items[i].text[0] == HTML_GROUP_PREFIX) {
       items[i].text++; /* <optgroup> label: bold, not selectable (kit_menus.c) */
-      items[i].checked = -2;
+      items[i].checked = BK_MENU_HEADING;
       items[i].enabled = 0;
     }
   }

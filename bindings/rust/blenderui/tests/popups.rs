@@ -81,6 +81,43 @@ fn a_menu_opens_below_its_anchor_and_reports_the_picked_row() {
     });
 }
 
+#[derive(Default)]
+struct Choices {
+    picked: Vec<usize>,
+}
+
+impl Render for Choices {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let pick = cx.weak_entity();
+        div().size_full().child(div().id("mode").w(px(40.0)).h(px(20.0)).on_click(cx.listener(move |_, _: &ClickEvent, window, _| {
+            let pick = pick.clone();
+            let rows = [PopupItem::heading("Mode"), PopupItem::action(1, "Fast").radio(true), PopupItem::action(2, "Exact").radio(false)];
+            window.open_menu(PopupAnchor::Below("mode"), &rows, move |id, _, app| {
+                pick.update(app, |m, _| m.picked.push(id));
+            });
+        })))
+    }
+}
+
+#[test]
+fn a_heading_names_its_choices_and_is_never_picked() {
+    Application::headless().run(|cx| {
+        let win = open(cx, 300.0, 200.0, Choices::default());
+        cx.draw(win.id);
+        let (x, y) = centre(cx.element_bounds(win.id, "mode").unwrap());
+        cx.simulate_click(win.id, x, y);
+        let texts: Vec<String> = cx.menu_rows(win.id).into_iter().map(|r| r.text).collect();
+        assert_eq!(texts, ["Mode", "Fast", "Exact"], "the heading is a row of its own");
+        assert!(cx.simulate_menu_pick(win.id, "Mode"));
+        assert!(win.root().read(cx).picked.is_empty(), "a heading picks nothing");
+        assert!(cx.window(win.id).unwrap().has_popup(), "and leaves the menu open");
+        cx.simulate_key(win.id, "", "Down");
+        cx.simulate_key(win.id, "", "Return");
+        cx.run_pending();
+        assert_eq!(win.root().read(cx).picked, [1], "the keys step over the heading to the first choice");
+    });
+}
+
 #[test]
 fn a_disabled_row_does_not_pick_and_a_submenu_row_opens_its_rows() {
     Application::headless().run(|cx| {
@@ -168,5 +205,38 @@ fn a_title_shows_the_kits_tooltip_after_the_delay_and_hides_on_leave() {
         // a click hides it
         cx.simulate_click(win.id, bx, by);
         assert!(!cx.tooltip_visible(win.id));
+    });
+}
+
+/// A box whose title and width change as it counts.
+struct Ticking {
+    n: u32,
+}
+
+impl Render for Ticking {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let label = format!("{}s", self.n);
+        div().size_full().child(div().id("clock").w(px(40.0 + self.n as f32)).h(px(20.0)).title(format!("Running for {label}")).child(label))
+    }
+}
+
+#[test]
+fn a_shown_tooltip_stays_while_its_box_changes_its_title() {
+    Application::headless().run(|cx| {
+        let win = open(cx, 300.0, 200.0, Ticking { n: 1 });
+        cx.set_tooltips(win.id, true);
+        cx.draw(win.id);
+        let (x, y) = centre(cx.element_bounds(win.id, "clock").unwrap());
+        cx.simulate_mouse_move(win.id, x, y);
+        cx.advance_clock(Duration::from_millis(600));
+        assert!(cx.tooltip_visible(win.id));
+        for n in 2..5 {
+            win.update(cx, |t, _, cx| {
+                t.n = n;
+                cx.notify();
+            });
+            cx.draw(win.id);
+            assert!(cx.tooltip_visible(win.id), "still shown at {n}s");
+        }
     });
 }

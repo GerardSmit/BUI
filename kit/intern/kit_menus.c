@@ -36,6 +36,12 @@ static bool is_sep(const BKMenuSpec *s)
   return !s->text || strcmp(s->text, "-") == 0;
 }
 
+/* A row that is never highlighted or picked: a separator or a heading. */
+static bool is_inert(const BKMenuSpec *s)
+{
+  return is_sep(s) || s->checked == BK_MENU_HEADING;
+}
+
 BKMenuSpec *bk_menuspec_copy(const BKMenuSpec *items, int n)
 {
   if (n <= 0) {
@@ -203,7 +209,7 @@ static int menu_row_at(BKNode *n, int y)
     int ry, rh;
     menu_row_geom(n, i, &ry, &rh);
     if (y >= ry && y < ry + rh) {
-      return (!is_sep(&items[i]) && items[i].enabled) ? i : -1;
+      return (!is_inert(&items[i]) && items[i].enabled) ? i : -1;
     }
   }
   return -1;
@@ -221,7 +227,7 @@ static bool menu_has_icons(BKMenuSpec *items, int count)
 
 /* -- browser look: a <select> popup -- */
 
-#define HTML_GROUP_LABEL (-2) /* BKMenuSpec.checked of an <optgroup> label row */
+#define BK_MENU_HEADING (-2) /* BKMenuSpec.checked of an <optgroup> label row */
 
 static float html_menu_font_begin(void)
 {
@@ -234,11 +240,11 @@ static float html_menu_font_begin(void)
 /* option text start: padding-inline 2px + 2px (Chrome's popup), +16px under an <optgroup> */
 static float html_menu_text_x(const BKMenuSpec *items, int i)
 {
-  if (items[i].checked == HTML_GROUP_LABEL) {
+  if (items[i].checked == BK_MENU_HEADING) {
     return bk_hpx(4.0f);
   }
   for (int k = i - 1; k >= 0; k--) {
-    if (items[k].checked == HTML_GROUP_LABEL) {
+    if (items[k].checked == BK_MENU_HEADING) {
       return bk_hpx(20.0f);
     }
   }
@@ -259,7 +265,7 @@ static void html_menu_measure(BKNode *n, int *rw, int *rh)
     }
     h += menu_row_h(n);
     w = BK_MAX(w, html_menu_text_x(items, i) +
-                      bk_text_width(items[i].text, -1, items[i].checked == HTML_GROUP_LABEL) +
+                      bk_text_width(items[i].text, -1, items[i].checked == BK_MENU_HEADING) +
                       bk_hpx(4.0f));
   }
   bk_text_scale = saved;
@@ -290,7 +296,7 @@ static void html_menu_draw(BKNode *n)
                 BK_MAX(1.0f, floorf(bk_hpx(1.0f))), c);
       continue;
     }
-    const bool group = it->checked == HTML_GROUP_LABEL;
+    const bool group = it->checked == BK_MENU_HEADING;
     const bool hot = i == n->hot && it->enabled && !group;
     static const uchar black[4] = {0, 0, 0, 255}, white[4] = {255, 255, 255, 255},
                        gray[4] = {16, 16, 16, 77};
@@ -318,7 +324,7 @@ static int html_menu_typeahead(BKNode *n, BKEvent *e)
   for (int k = 1; k <= count; k++) {
     const int i = ((n->hot < 0 ? -1 : n->hot) + k + count) % count;
     const BKMenuSpec *it = &items[i];
-    if (!is_sep(it) && it->enabled && tolower((unsigned char)it->text[0]) == ch) {
+    if (!is_inert(it) && it->enabled && tolower((unsigned char)it->text[0]) == ch) {
       n->hot = i;
       bk_invalidate(n);
       break;
@@ -405,7 +411,7 @@ static void menu_pick(BKNode *n, int row)
 {
   int count;
   BKMenuSpec *items = menu_items(n, &count);
-  if (row < 0 || row >= count || is_sep(&items[row]) || !items[row].enabled) {
+  if (row < 0 || row >= count || is_inert(&items[row]) || !items[row].enabled) {
     return;
   }
   if (items[row].nsub) {
@@ -446,7 +452,7 @@ static void menu_filter_walk(MenuData *m, const BKMenuSpec *items, int count, co
 {
   for (int i = 0; i < count; i++) {
     const BKMenuSpec *it = &items[i];
-    if (is_sep(it)) {
+    if (is_inert(it)) {
       continue;
     }
     char full[512];
@@ -569,7 +575,7 @@ static void menu_step(BKNode *n, int d)
   int i = n->hot;
   for (int k = 0; k < count; k++) {
     i = i >= 0 ? (i + d + count) % count : (d > 0 ? 0 : count - 1);
-    if (!is_sep(&items[i]) && items[i].enabled) {
+    if (!is_inert(&items[i]) && items[i].enabled) {
       n->hot = i;
       bk_invalidate(n);
       return;
@@ -649,6 +655,25 @@ static void menu_check_icon(float cx, float cy, bool on)
   bk_widget_optionbut(&w, &r, on ? ST_SELECT : 0);
 }
 
+/* The mark of one choice of several: the radio widget's round box, and its dot when chosen. */
+static void menu_radio_icon(float cx, float cy, bool on)
+{
+  const int s = bk_iround(0.6f * u());
+  BKRect r = bk_rect((int)(cx - s * 0.5f), (int)(cy - s * 0.5f), s, s);
+  BKWCol w;
+  bk_widget_state(&w, &bk_theme.option, on ? ST_SELECT : 0);
+  w.roundness = 0.5f;
+  bk_widget_optionbut(&w, &r, 0); /* no checkmark: a dot instead */
+  if (on) {
+    /* bk_widget_optionbut's box: the square shrunk by `delta` and moved left by it */
+    const int delta = (int)((s - 2 * bk_px()) / 6);
+    float dot[4];
+    bk_rgba(w.item, dot);
+    bk_circle((int)(cx - s * 0.5f) + s * 0.5f - delta, (int)(cy - s * 0.5f) + s * 0.5f,
+              (s - 2 * delta) * 0.22f, dot);
+  }
+}
+
 static void menu_draw(BKNode *n)
 {
   if (BK_HTML(n)) {
@@ -699,6 +724,16 @@ static void menu_draw(BKNode *n)
       bk_fill_f(row.xmin + bk_pad(), ry + rh / 2, bk_rw(&row) - 2 * bk_pad(), 1, c);
       continue;
     }
+    if (it->checked == BK_MENU_HEADING) { /* a section's name, dimmed, from the left edge */
+      uchar hc[4];
+      memcpy(hc, mi->text, 4);
+      hc[3] = (uchar)(hc[3] * 0.5f);
+      BKRect lr = bk_rect(row.xmin, ry, bk_rw(&row), rh);
+      bk_clip_push(row.xmin, row.ymin, bk_rw(&row), rh);
+      bk_text(row.xmin + bk_pad(), bk_text_baseline(&lr), it->text, -1, hc, false);
+      bk_clip_pop();
+      continue;
+    }
     int st = it->enabled ? 0 : ST_DISABLED;
     if ((i == n->hot || i == open_child) && it->enabled) {
       st |= ST_HOVER;
@@ -715,7 +750,10 @@ static void menu_draw(BKNode *n)
     float tx = row.xmin + bk_pad();
     if (icons) {
       const float cx = tx + bk_icon_size() * 0.5f - 0.1f * uu;
-      if (it->checked >= 0) {
+      if (it->checked == BK_MENU_RADIO_OFF || it->checked == BK_MENU_RADIO_ON) {
+        menu_radio_icon(cx, ry + rh * 0.5f, it->checked == BK_MENU_RADIO_ON);
+      }
+      else if (it->checked >= 0) {
         menu_check_icon(cx, ry + rh * 0.5f, it->checked > 0);
       }
       else if (it->icon) {

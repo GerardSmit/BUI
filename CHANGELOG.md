@@ -25,6 +25,17 @@ All notable changes to **blenderui** (BUI). The format follows
   `simulate_right_click`, `tooltip_visible`, and `set_tooltips` for headless windows (timed by `advance_clock`).
   C: `BK_open_menu_below` (a menu under a host-drawn box) and `BK_node_set_tip` (the tooltip of the box under the
   pointer in a node that draws many, such as a page canvas).
+- **Radio rows and headings in popup menus.** `PopupItem::radio(on)` marks a row as one choice of several (the
+  radio widget's round mark, dotted when chosen; `MenuMark::Radio`, next to `MenuMark::Check` for a check box) and
+  `PopupItem::heading(label)` names the rows under it, dimmed, never highlighted, picked or listed by menu search.
+  C: `BKMenuSpec.checked` takes `BK_MENU_RADIO_OFF` / `BK_MENU_RADIO_ON` and `BK_MENU_HEADING` (the value a
+  `<select>`'s `<optgroup>` label already used). Rust: `PopupItem::Action`'s `checked: Option<bool>` is now
+  `mark: Option<MenuMark>`.
+- **A tooltip stays while its element's title changes.** The shown tip of a page box whose `.title(..)` text or size
+  changes (a live count, a timer) redraws in place instead of hiding and waiting out the delay again. C:
+  `BK_node_update_tip`.
+- **Clipped widgets.** A form control partly scrolled or squeezed out of an `overflow` box draws and takes clicks only
+  inside that box; before, the whole control showed over whatever was below. C: `BK_node_set_clip`.
 - **Aligned canvas text (Rust).** `Painter::text_aligned(x, cy, text, size, TextAnchor, color)` centres a line on
   `cy` and anchors its left edge, middle or right edge at `x` (`TextAnchor::Left`, `Center`, `Right`); the renderer
   measures the string, so right-aligned and centred labels need no width estimate.

@@ -364,6 +364,43 @@ fn backspace_resets_to_the_value_the_field_was_made_with() {
     });
 }
 
+/// A field squeezed out of a clipping box (an area made smaller than its form) shows only the
+/// part inside the box: nothing over what is below it, and no clicks there.
+#[test]
+fn a_widget_cut_by_its_box_draws_and_takes_clicks_only_inside_it() {
+    struct Cut {
+        number: Option<f64>,
+    }
+    impl Render for Cut {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            body().m_0().bg(rgb(0x000000)).child(
+                div().id("box").h(px(30.0)).w(px(200.0)).overflow_hidden().child(div().h(px(26.0))).child(
+                    NumberField().id("n").w(px(120.0)).attr("value", "5").on_change(cx.listener(|this, e: &ChangeEvent, _, cx| {
+                        this.number = Some(e.number);
+                        cx.notify();
+                    })),
+                ),
+            )
+        }
+    }
+    Application::headless().run(|cx| {
+        let win = open(cx, 300.0, 100.0, Cut { number: None });
+        let (w, _, px_) = cx.draw(win.id);
+        let n = cx.element_bounds(win.id, "n").unwrap();
+        assert!(n.origin.y < 30.0 && n.origin.y + n.size.height > 34.0, "the field reaches past the box: {n:?}");
+        let below = (n.origin.y + n.size.height - 3.0) as usize;
+        let row: Vec<u32> = (n.origin.x as usize + 10..(n.origin.x + n.size.width) as usize - 10).map(|x| px_[below * w + x]).collect();
+        let page = px_[below * w + w - 5];
+        assert!(row.iter().all(|&p| p == page), "nothing of the field shows below its box (page {page:x}): {row:x?}");
+        let (x, y) = (n.origin.x + n.size.width / 2.0, n.origin.y + n.size.height - 3.0);
+        cx.simulate_drag(win.id, (x, y), (x + 60.0, y));
+        assert_eq!(win.root().read(cx).number, None, "a drag below the box does not reach the field");
+        let y = n.origin.y + 2.0;
+        cx.simulate_drag(win.id, (x, y), (x + 60.0, y));
+        assert!(win.root().read(cx).number.is_some(), "its visible part still works");
+    });
+}
+
 /// Every builder call moves the element: rarely used parts stay out of line.
 #[test]
 fn element_stays_small() {

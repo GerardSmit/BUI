@@ -300,7 +300,8 @@ typedef struct BKMenuSpec {
   const char *text;     /* NULL or "-" = separator */
   int icon;
   const char *shortcut;
-  int checked;          /* -1 none, 0/1 checkbox */
+  int checked;          /* -1 none, 0/1 checkbox, 2/3 radio (BK_MENU_RADIO_*),
+                         * BK_MENU_HEADING: a section heading, never picked */
   int enabled;
   void *ref;            /* callable for BK_EV_CALL (retained while open) */
   const struct BKMenuSpec *sub;
@@ -308,6 +309,11 @@ typedef struct BKMenuSpec {
   void (*fn)(void *data); /* C callback (built-in menus), used when set */
   void *data;
 } BKMenuSpec;
+/* BKMenuSpec.checked: one choice of several (a round mark with a dot), and a heading row over
+ * the items that follow it (a <select>'s <optgroup> label in the browser look). */
+#define BK_MENU_RADIO_OFF 2
+#define BK_MENU_RADIO_ON 3
+#define BK_MENU_HEADING (-2)
 void BK_menubutton_set_items(BKNode *button, const BKMenuSpec *items, int n);
 void BK_open_menu(BKContext *ctx,
                   BKNode *owner,
@@ -788,6 +794,13 @@ int BK_tooltip_visible(BKContext *ctx);
  * description); a change while the node is hovered hides the shown tip and starts the delay
  * again. */
 void BK_node_set_tip(BKNode *node, const char *text, const int rect[4]);
+/* The same box's tip with new text or a new size (a live count, a moving edge): a shown tip
+ * redraws in place and an armed one keeps its delay. Another box, or no text, is
+ * BK_node_set_tip. */
+void BK_node_update_tip(BKNode *node, const char *text, const int rect[4]);
+/* Draw and hit `node` (and its children) only inside `rect` (x, y, w, h in window pixels): the
+ * visible part of a widget scrolled partly out of the box that holds it. NULL: no clip. */
+void BK_node_set_clip(BKNode *node, const int rect[4]);
 int BK_popup_count(BKContext *ctx);
 BKNode *BK_popup(BKContext *ctx, int i);
 BKNode *BK_popup_owner(BKContext *ctx, int i);

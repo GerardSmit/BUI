@@ -222,7 +222,8 @@ pub struct BKMenuSpec {
     pub text: *const c_char,
     pub icon: c_int,
     pub shortcut: *const c_char,
-    /// -1 no check box, 0 / 1 off / on.
+    /// -1 no mark, 0 / 1 a check box off / on, [`BK_MENU_RADIO_OFF`] / [`BK_MENU_RADIO_ON`],
+    /// or [`BK_MENU_HEADING`].
     pub checked: c_int,
     pub enabled: c_int,
     /// Delivered back through `BKHost.emit` as `BK_EV_CALL` when the row is picked.
@@ -232,6 +233,13 @@ pub struct BKMenuSpec {
     pub fn_: Option<unsafe extern "C" fn(data: *mut c_void)>,
     pub data: *mut c_void,
 }
+
+/// `BKMenuSpec::checked`: one choice of several, not chosen.
+pub const BK_MENU_RADIO_OFF: c_int = 2;
+/// `BKMenuSpec::checked`: one choice of several, chosen.
+pub const BK_MENU_RADIO_ON: c_int = 3;
+/// `BKMenuSpec::checked`: a heading over the rows that follow; never picked.
+pub const BK_MENU_HEADING: c_int = -2;
 
 /// Host callbacks of a context (`BKHost`).
 #[repr(C)]
@@ -441,6 +449,8 @@ unsafe extern "C" {
     pub fn BK_menu_row_text(menu: *mut BKNode, i: c_int) -> *const c_char;
     pub fn BK_menu_row_rect(menu: *mut BKNode, i: c_int, r_rect: *mut c_int);
     pub fn BK_node_set_tip(node: *mut BKNode, text: *const c_char, rect: *const c_int);
+    pub fn BK_node_update_tip(node: *mut BKNode, text: *const c_char, rect: *const c_int);
+    pub fn BK_node_set_clip(node: *mut BKNode, rect: *const c_int);
     pub fn BK_tooltip_visible(ctx: *mut BKContext) -> c_int;
 
     // native windows

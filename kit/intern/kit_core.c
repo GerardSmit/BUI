@@ -449,11 +449,28 @@ void bk_arrange(BKNode *n, int x, int y, int w, int h)
   }
 }
 
+static void draw_tree_unclipped(BKNode *n);
+
 void bk_draw_tree(BKNode *n)
 {
   if (!NODE_VISIBLE(n)) {
     return;
   }
+  if (!n->clip_on) {
+    draw_tree_unclipped(n);
+    return;
+  }
+  /* a node partly scrolled out of its page box draws only the part inside it */
+  if (bk_rw(&n->clip) <= 0 || bk_rh(&n->clip) <= 0 || !bk_clip_visible(&n->clip)) {
+    return;
+  }
+  bk_clip_push(n->clip.xmin, n->clip.ymin, bk_rw(&n->clip), bk_rh(&n->clip));
+  draw_tree_unclipped(n);
+  bk_clip_pop();
+}
+
+static void draw_tree_unclipped(BKNode *n)
+{
   if (n->cls->draw_tree) {
     n->cls->draw_tree(n);
     return;
@@ -493,6 +510,9 @@ BKNode *bk_hit(BKNode *n, int x, int y)
 {
   if (!NODE_VISIBLE(n) || !bk_contains(n, x, y)) {
     return NULL;
+  }
+  if (n->clip_on && !(x >= n->clip.xmin && x < n->clip.xmax && y >= n->clip.ymin && y < n->clip.ymax)) {
+    return NULL; /* the part outside its clip is not shown, so not hit either */
   }
   if (n->cls->hit) {
     return n->cls->hit(n, x, y);
@@ -2373,6 +2393,37 @@ void BK_node_set_tip(BKNode *node, const char *text, const int rect[4])
   }
   if (ctx->hover == node) {
     arm_tooltip(ctx, node, ctx->pointer_x, ctx->pointer_y);
+  }
+}
+
+void BK_node_set_clip(BKNode *node, const int rect[4])
+{
+  const int on = rect != NULL;
+  const BKRect clip = rect ? bk_rect(rect[0], rect[1], rect[2], rect[3]) : bk_rect(0, 0, 0, 0);
+  if (node->clip_on == on && (!on || memcmp(&node->clip, &clip, sizeof(clip)) == 0)) {
+    return;
+  }
+  bk_invalidate(node);
+  node->clip_on = on;
+  node->clip = clip;
+  bk_invalidate(node);
+}
+
+void BK_node_update_tip(BKNode *node, const char *text, const int rect[4])
+{
+  BKContext *ctx = bk_ctx(node);
+  if (!text || !text[0] || !ctx || ctx->tip_box_node != node) {
+    BK_node_set_tip(node, text, rect);
+    return;
+  }
+  bk_set_text(&node->desc, text);
+  ctx->tip_box = rect ? bk_rect(rect[0], rect[1], rect[2], rect[3]) : bk_node_rect(node);
+  if (ctx->tip_shown && ctx->tip_node == node) { /* the shown tip takes the new text where it is */
+    const BKRect old = ctx->tip_rect;
+    tooltip_rect(ctx, &ctx->tip_rect);
+    bk_ctx_dirty_rect(ctx, bk_rect(old.xmin - 12, old.ymin - 12, bk_rw(&old) + 24, bk_rh(&old) + 24));
+    bk_ctx_dirty_rect(ctx, bk_rect(ctx->tip_rect.xmin - 12, ctx->tip_rect.ymin - 12,
+                                   bk_rw(&ctx->tip_rect) + 24, bk_rh(&ctx->tip_rect) + 24));
   }
 }
 

@@ -443,6 +443,8 @@ struct BKNode {
   int scroll_x;       /* horizontal view offset (canvas) */
   int cursor_override; /* hover cursor + 1 (0 = the class's) */
   float font_scale;    /* text size relative to the UI font (0 = 1) */
+  int clip_on;         /* BK_node_set_clip: the node draws and is hit only inside `clip` */
+  BKRect clip;
   uchar text_color[4]; /* browser-look text fields: the CSS color (alpha 0: Chrome's FieldText) */
   int selmode; /* list/tree: 0 single, 1 multiple (toggle), 2 extended (Ctrl/Shift),
                 * 3 single shown with marks (clearable) */
