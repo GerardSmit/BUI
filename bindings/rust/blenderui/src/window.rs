@@ -844,7 +844,7 @@ unsafe extern "C" fn on_emit(data: *mut c_void, node: *mut sys::BKNode, kind: c_
         // SAFETY: raw events carry a C string in `ref`.
         unsafe { CStr::from_ptr(ref_ as *const c_char) }.to_string_lossy().into_owned()
     };
-    // a picked menu row: its ref is the number the row was given (popup.rs)
+    // A picked menu row carries its token in ref and the checkbox hit in b (popup.rs).
     let a = if kind == sys::BK_EV_CALL { ref_ as usize as f64 } else { a };
     queue_push(RawEvent { window: data as usize, node, kind, text, a, b });
     with_running_app(|app| app.flush());
@@ -1608,7 +1608,7 @@ impl Window {
 
     fn dispatch(&mut self, ev: RawEvent, app: &mut App) {
         if ev.kind == sys::BK_EV_CALL {
-            self.menu_picked(ev.a, app);
+            self.menu_picked(ev.a, ev.b != 0.0, app);
             return;
         }
         if ev.node != self.canvas {

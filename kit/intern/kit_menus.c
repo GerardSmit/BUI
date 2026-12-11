@@ -143,6 +143,7 @@ typedef struct MenuData {
   char *title, *current;
   char query[128];
   int from_row; /* row of the parent menu that opened this submenu */
+  bool check_hot; /* the checkbox in the hot row has its own action */
 } MenuData;
 
 #define MENU(n) ((MenuData *)(n)->ext)
@@ -201,15 +202,34 @@ static void menu_row_geom(BKNode *n, int row, int *r_y, int *r_h)
   *r_h = 0;
 }
 
-static int menu_row_at(BKNode *n, int y)
+static bool menu_check_action(const BKMenuSpec *it)
 {
+  return it->checked == BK_MENU_CHECK_ACTION_OFF || it->checked == BK_MENU_CHECK_ACTION_ON;
+}
+
+/* The full icon column up to the label is a target, including the space around the mark. */
+static float menu_label_x(int row_x)
+{
+  return row_x + bk_pad() + bk_icon_size() + 0.2f * u();
+}
+
+static int menu_row_at(BKNode *n, const BKEvent *e, bool *r_check)
+{
+  *r_check = false;
   int count;
   BKMenuSpec *items = menu_items(n, &count);
   for (int i = 0; i < count; i++) {
     int ry, rh;
     menu_row_geom(n, i, &ry, &rh);
-    if (y >= ry && y < ry + rh) {
-      return (!is_inert(&items[i]) && items[i].enabled) ? i : -1;
+    if (e->y >= ry && e->y < ry + rh) {
+      if (is_inert(&items[i]) || !items[i].enabled) {
+        return -1;
+      }
+      if (menu_check_action(&items[i])) {
+        const int left = n->x + menu_pad();
+        *r_check = e->x >= left && e->x < menu_label_x(left);
+      }
+      return i;
     }
   }
   return -1;
@@ -407,7 +427,7 @@ static BKNode *menu_root(BKNode *n)
   return n;
 }
 
-static void menu_pick(BKNode *n, int row)
+static void menu_pick(BKNode *n, int row, bool check)
 {
   int count;
   BKMenuSpec *items = menu_items(n, &count);
@@ -438,7 +458,7 @@ static void menu_pick(BKNode *n, int row)
   }
   else if (ref) {
     if (ctx->host.emit) {
-      ctx->host.emit(ctx->host.data, owner, BK_EV_CALL, ref, 0, 0);
+      ctx->host.emit(ctx->host.data, owner, BK_EV_CALL, ref, 0, check);
     }
   }
   else if (owner && (owner->cls == &bk_cls_dropdown || owner->cls == &bk_cls_enum)) {
@@ -522,6 +542,7 @@ static void menu_filter(BKNode *n)
     free(all);
   }
   n->hot = (m->query[0] && m->nfiltered) ? 0 : -1;
+  m->check_hot = false;
   BKContext *ctx = bk_ctx(n);
   if (ctx) {
     bk_close_popups_after(ctx, n);
@@ -534,14 +555,16 @@ static void menu_filter(BKNode *n)
 
 static int menu_move(BKNode *n, BKEvent *e)
 {
-  const int hot = menu_row_at(n, e->y);
+  bool check;
+  const int hot = menu_row_at(n, e, &check);
   if (BK_HTML(n) && (hot < 0 || !bk_contains(n, e->x, e->y))) {
     return 0; /* the highlight stays on the last option (Chrome) */
   }
-  if (hot == n->hot) {
+  if (hot == n->hot && check == MENU(n)->check_hot) {
     return 0;
   }
   n->hot = hot;
+  MENU(n)->check_hot = check;
   bk_invalidate(n);
   int count;
   BKMenuSpec *items = menu_items(n, &count);
@@ -554,6 +577,16 @@ static int menu_move(BKNode *n, BKEvent *e)
   return 1;
 }
 
+static int menu_leave(BKNode *n)
+{
+  if (!MENU(n)->check_hot) {
+    return 0;
+  }
+  MENU(n)->check_hot = false;
+  n->hot = -1;
+  return 1;
+}
+
 static int menu_press(BKNode *n, BKEvent *e)
 {
   return 1;
@@ -561,9 +594,10 @@ static int menu_press(BKNode *n, BKEvent *e)
 
 static int menu_release(BKNode *n, BKEvent *e)
 {
-  const int row = menu_row_at(n, e->y);
+  bool check;
+  const int row = menu_row_at(n, e, &check);
   if (bk_contains(n, e->x, e->y) && row >= 0) {
-    menu_pick(n, row);
+    menu_pick(n, row, check);
   }
   return 1;
 }
@@ -577,6 +611,7 @@ static void menu_step(BKNode *n, int d)
     i = i >= 0 ? (i + d + count) % count : (d > 0 ? 0 : count - 1);
     if (!is_inert(&items[i]) && items[i].enabled) {
       n->hot = i;
+      MENU(n)->check_hot = false;
       bk_invalidate(n);
       return;
     }
@@ -619,7 +654,7 @@ static int menu_key(BKNode *n, BKEvent *e)
     return 1;
   }
   if (bk_keysym_is(e->keysym, "Return") || bk_keysym_is(e->keysym, "KP_Enter")) {
-    menu_pick(n, n->hot);
+    menu_pick(n, n->hot, false);
     return 1;
   }
   if (bk_keysym_is(e->keysym, "Right") && n->hot >= 0 && n->hot < count && items[n->hot].nsub) {
@@ -637,21 +672,31 @@ static int menu_key(BKNode *n, BKEvent *e)
       return 1;
     }
     if (bk_keysym_is(e->keysym, "space") || bk_keysym_is(e->keysym, "Tab")) {
-      menu_pick(n, n->hot); /* Chrome: Space / Tab accept the highlighted option */
+      menu_pick(n, n->hot, false); /* Chrome: Space / Tab accept the highlighted option */
       return 1;
     }
     return html_menu_typeahead(n, e);
   }
   /* typing always searches from the top menu (Blender menu search) */
-  return menu_search_key(menu_root(n), e);
+  BKNode *root = menu_root(n);
+  if (bk_keysym_is(e->keysym, "space") && !MENU(root)->query[0] && n->hot >= 0 &&
+      n->hot < count && menu_check_action(&items[n->hot])) {
+    menu_pick(n, n->hot, true);
+    return 1;
+  }
+  return menu_search_key(root, e);
 }
 
-static void menu_check_icon(float cx, float cy, bool on)
+static void menu_check_icon(float cx, float cy, bool on, bool hot)
 {
   const int s = bk_iround(0.6f * u());
   BKRect r = bk_rect((int)(cx - s * 0.5f), (int)(cy - s * 0.5f), s, s);
   BKWCol w;
   bk_widget_state(&w, &bk_theme.option, on ? ST_SELECT : 0);
+  if (hot) {
+    bk_widget_active_color(&w);
+    memcpy(w.outline, bk_theme.menu_item.text_sel, 4);
+  }
   bk_widget_optionbut(&w, &r, on ? ST_SELECT : 0);
 }
 
@@ -712,6 +757,8 @@ static void menu_draw(BKNode *n)
     bk_text_in(&nr, "No results found", tc, BK_ALIGN_LEFT, false);
   }
   const bool icons = menu_has_icons(items, count);
+  const float tx = icons ? menu_label_x(n->x + p) : n->x + p + bk_pad();
+  const float icon_x = n->x + p + bk_pad() + bk_icon_size() * 0.5f - 0.1f * uu;
   const int open_child = menu_child_row(n);
   for (int i = 0; i < count; i++) {
     int ry, rh;
@@ -743,23 +790,25 @@ static void menu_draw(BKNode *n)
     }
     BKWCol w;
     bk_widget_state_menu_item(&w, mi, st);
+    const bool check_hot = i == n->hot && m->check_hot;
     BKRect wr = row;
     if (st & (ST_HOVER | ST_ACTIVE_DEFAULT)) {
+      if (check_hot) {
+        wr.xmax = bk_iround(tx);
+      }
       bk_widget_menu_itembut(&w, &wr);
     }
-    float tx = row.xmin + bk_pad();
     if (icons) {
-      const float cx = tx + bk_icon_size() * 0.5f - 0.1f * uu;
       if (it->checked == BK_MENU_RADIO_OFF || it->checked == BK_MENU_RADIO_ON) {
-        menu_radio_icon(cx, ry + rh * 0.5f, it->checked == BK_MENU_RADIO_ON);
+        menu_radio_icon(icon_x, ry + rh * 0.5f, it->checked == BK_MENU_RADIO_ON);
       }
       else if (it->checked >= 0) {
-        menu_check_icon(cx, ry + rh * 0.5f, it->checked > 0);
+        const bool on = it->checked == 1 || it->checked == BK_MENU_CHECK_ACTION_ON;
+        menu_check_icon(icon_x, ry + rh * 0.5f, on, check_hot);
       }
       else if (it->icon) {
-        bk_icon(it->icon, cx, ry + rh * 0.5f, NULL, it->enabled ? 1.0f : 0.5f, 0);
+        bk_icon(it->icon, icon_x, ry + rh * 0.5f, NULL, it->enabled ? 1.0f : 0.5f, 0);
       }
-      tx += bk_icon_size() + 0.2f * uu;
     }
     bk_clip_push(row.xmin, row.ymin, bk_rw(&row), rh);
     BKRect lr = bk_rect(row.xmin, ry, bk_rw(&row), rh);
@@ -829,6 +878,7 @@ const BKClass bk_cls_menu = {.name = "menu",
                              .press = menu_press,
                              .release = menu_release,
                              .move = menu_move,
+                             .leave = menu_leave,
                              .key = menu_key};
 
 BKNode *bk_menu_new(const BKMenuSpec *items, int n, const char *title, const char *current)

@@ -223,7 +223,7 @@ pub struct BKMenuSpec {
     pub icon: c_int,
     pub shortcut: *const c_char,
     /// -1 no mark, 0 / 1 a check box off / on, [`BK_MENU_RADIO_OFF`] / [`BK_MENU_RADIO_ON`],
-    /// or [`BK_MENU_HEADING`].
+    /// [`BK_MENU_CHECK_ACTION_OFF`] / [`BK_MENU_CHECK_ACTION_ON`], or [`BK_MENU_HEADING`].
     pub checked: c_int,
     pub enabled: c_int,
     /// Delivered back through `BKHost.emit` as `BK_EV_CALL` when the row is picked.
@@ -238,6 +238,10 @@ pub struct BKMenuSpec {
 pub const BK_MENU_RADIO_OFF: c_int = 2;
 /// `BKMenuSpec::checked`: one choice of several, chosen.
 pub const BK_MENU_RADIO_ON: c_int = 3;
+/// An unchecked box with its own action. A checkbox pick sets `BK_EV_CALL`'s b to 1.
+pub const BK_MENU_CHECK_ACTION_OFF: c_int = 4;
+/// A checked box with its own action.
+pub const BK_MENU_CHECK_ACTION_ON: c_int = 5;
 /// `BKMenuSpec::checked`: a heading over the rows that follow; never picked.
 pub const BK_MENU_HEADING: c_int = -2;
 

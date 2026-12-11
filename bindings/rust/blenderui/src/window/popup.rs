@@ -45,6 +45,8 @@ pub enum PopupItem<'a> {
 pub enum MenuMark {
     /// A setting of its own: a check box.
     Check(bool),
+    /// A check box with an action separate from the row's label.
+    CheckAction { on: bool, id: usize },
     /// One choice of several: a round mark with a dot on the chosen one.
     Radio(bool),
 }
@@ -75,6 +77,13 @@ impl<'a> PopupItem<'a> {
     #[must_use]
     pub fn checked(self, on: bool) -> Self {
         self.mark(MenuMark::Check(on))
+    }
+
+    /// Clicking the box or pressing Space picks `id`. Clicking the label or
+    /// pressing Enter still picks the action row's original id.
+    #[must_use]
+    pub fn check_action(self, on: bool, id: usize) -> Self {
+        self.mark(MenuMark::CheckAction { on, id })
     }
 
     /// A radio mark on an action row: `on` for the chosen one of its choices.
@@ -120,7 +129,7 @@ pub struct MenuRow {
     pub bounds: Bounds<f32>,
 }
 
-type OnPick = Box<dyn Fn(usize, &mut Window, &mut App)>;
+type OnPick = Box<dyn Fn(usize, bool, &mut Window, &mut App)>;
 
 /// The kit's rows of a menu: `top` and the submenus' arrays point into `strings` and `levels`,
 /// whose heap buffers stay put while this value moves.
@@ -131,9 +140,9 @@ struct Spec {
 }
 
 impl Spec {
-    fn new(items: &[PopupItem<'_>]) -> Spec {
+    fn new(items: &[PopupItem<'_>], actions: &mut Vec<[usize; 2]>) -> Spec {
         let (mut strings, mut levels) = (Vec::new(), Vec::new());
-        let top = rows(items, &mut strings, &mut levels);
+        let top = rows(items, &mut strings, &mut levels, actions);
         Spec { top, _levels: levels, _strings: strings }
     }
 }
@@ -145,7 +154,8 @@ fn keep(s: &str, strings: &mut Vec<CString>) -> *const c_char {
     p
 }
 
-fn rows(items: &[PopupItem<'_>], strings: &mut Vec<CString>, levels: &mut Vec<Vec<sys::BKMenuSpec>>)
+fn rows(items: &[PopupItem<'_>], strings: &mut Vec<CString>, levels: &mut Vec<Vec<sys::BKMenuSpec>>,
+        actions: &mut Vec<[usize; 2]>)
         -> Vec<sys::BKMenuSpec> {
     let blank = sys::BKMenuSpec {
         text: std::ptr::null(),
@@ -162,21 +172,28 @@ fn rows(items: &[PopupItem<'_>], strings: &mut Vec<CString>, levels: &mut Vec<Ve
     items.iter().map(|it| match it {
         PopupItem::Separator => blank,
         PopupItem::Heading(label) => sys::BKMenuSpec { text: keep(label, strings), checked: sys::BK_MENU_HEADING, ..blank },
-        PopupItem::Action { id, label, shortcut, mark, enabled } => sys::BKMenuSpec {
-            text: keep(label, strings),
-            shortcut: shortcut.as_deref().map_or(std::ptr::null(), |s| keep(s, strings)),
-            checked: match mark {
-                None => -1,
-                Some(MenuMark::Check(on)) => c_int::from(*on),
-                Some(MenuMark::Radio(on)) => if *on { sys::BK_MENU_RADIO_ON } else { sys::BK_MENU_RADIO_OFF },
-            },
-            enabled: c_int::from(*enabled),
-            // the row's id travels as the (never dereferenced) ref; 0 would be "no ref"
-            ref_: id.wrapping_add(1) as *mut c_void,
-            ..blank
-        },
+        PopupItem::Action { id, label, shortcut, mark, enabled } => {
+            let (checked, check_id) = match *mark {
+                None => (-1, *id),
+                Some(MenuMark::Check(on)) => (c_int::from(on), *id),
+                Some(MenuMark::Radio(on)) => (if on { sys::BK_MENU_RADIO_ON } else { sys::BK_MENU_RADIO_OFF }, *id),
+                Some(MenuMark::CheckAction { on, id }) => {
+                    (if on { sys::BK_MENU_CHECK_ACTION_ON } else { sys::BK_MENU_CHECK_ACTION_OFF }, id)
+                }
+            };
+            // A stable, one-based row token survives filtering and nested menus.
+            actions.push([*id, check_id]);
+            sys::BKMenuSpec {
+                text: keep(label, strings),
+                shortcut: shortcut.as_deref().map_or(std::ptr::null(), |s| keep(s, strings)),
+                checked,
+                enabled: c_int::from(*enabled),
+                ref_: actions.len() as *mut c_void,
+                ..blank
+            }
+        }
         PopupItem::Submenu { label, items, enabled } => {
-            let sub = rows(items, strings, levels);
+            let sub = rows(items, strings, levels, actions);
             let (ptr, n) = (sub.as_ptr(), sub.len() as c_int);
             levels.push(sub);
             sys::BKMenuSpec { text: keep(label, strings), enabled: c_int::from(*enabled), sub: ptr, nsub: n, ..blank }
@@ -211,7 +228,14 @@ impl Window {
             PopupAnchor::Below(id) => Place::Below(id_key(id)),
             PopupAnchor::At(p) => Place::At(p.x.0, p.y.0),
         };
-        self.popups.pending = Some((Spec::new(items), place, Box::new(on_pick)));
+        let mut actions = Vec::new();
+        let spec = Spec::new(items, &mut actions);
+        let pick: OnPick = Box::new(move |row, checkbox, window, app| {
+            if let Some(ids) = actions.get(row) {
+                on_pick(ids[usize::from(checkbox)], window, app);
+            }
+        });
+        self.popups.pending = Some((spec, place, pick));
         self.dirty = true;
     }
 
@@ -262,10 +286,10 @@ impl Window {
     }
 
     /// A menu row was picked (`BK_EV_CALL`, its ref in `a`).
-    pub(super) fn menu_picked(&mut self, token: f64, app: &mut App) {
-        let id = (token as usize).wrapping_sub(1);
+    pub(super) fn menu_picked(&mut self, token: f64, checkbox: bool, app: &mut App) {
+        let row = (token as usize).wrapping_sub(1);
         let Some(f) = self.popups.on_pick.take() else { return };
-        f(id, self, app);
+        f(row, checkbox, self, app);
         if self.popups.on_pick.is_none() {
             self.popups.on_pick = Some(f);
         }

@@ -1396,6 +1396,8 @@ What's in the box:
 - **Menus and tooltips**: Blender's popup and context menus
   (`window.open_menu`, with shortcuts, check boxes and submenus) and its
   tooltips for every `.title(..)`, drawn above everything in the window.
+  Use `.check_action(on, id)` to give a check box its own action alongside
+  the menu row's main action.
 - **Headless testing**: `Application::headless()`, screenshots, simulated
   input.
 

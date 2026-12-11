@@ -100,6 +100,57 @@ impl Render for Choices {
 }
 
 #[test]
+fn a_checkbox_can_pick_a_different_action_from_its_label() {
+    Application::headless().run(|cx| {
+        let win = open(cx, 410.0, 260.0, Menus::default());
+        cx.draw(win.id);
+        let show = |cx: &mut App| {
+            win.update(cx, |_, window, cx| {
+                let pick = cx.weak_entity();
+                let items = [
+                    PopupItem::action(10, "Panel").check_action(true, 11),
+                    PopupItem::action(20, "Panel two").check_action(false, 21),
+                    PopupItem::action(30, "Disabled").check_action(true, 31).enabled(false),
+                    PopupItem::action(40, "Ordinary").checked(true),
+                ];
+                window.open_menu(PopupAnchor::Below("file"), &items, move |id, _, app| {
+                    pick.update(app, |m, _| m.picked.push(id));
+                });
+            });
+            cx.menu_rows(win.id)
+        };
+        let check = |b: Bounds<f32>| (b.origin.x + 0.6 * b.size.height, centre(b).1);
+        let rows = show(cx);
+        let (x, y) = check(rows[2].bounds);
+        cx.simulate_click(win.id, x, y);
+        assert!(win.root().read(cx).picked.is_empty());
+        let (x, y) = check(rows[0].bounds);
+        cx.simulate_mouse_move(win.id, centre(rows[0].bounds).0, y);
+        cx.draw_damage(win.id);
+        cx.simulate_mouse_move(win.id, x, y);
+        assert!(!cx.draw_damage(win.id).is_empty(), "entering the checkbox repaints the same row");
+        cx.simulate_click(win.id, x, y);
+        assert!(!cx.window(win.id).unwrap().has_popup());
+        assert_eq!(win.root().read(cx).picked, [11]);
+        show(cx);
+        assert!(cx.simulate_menu_pick(win.id, "Panel"));
+        let rows = show(cx);
+        let (x, y) = check(rows[1].bounds);
+        cx.simulate_click(win.id, x, y);
+        let rows = show(cx);
+        let (x, y) = check(rows[3].bounds);
+        cx.simulate_click(win.id, x, y);
+        show(cx);
+        cx.simulate_key(win.id, "", "Down");
+        cx.simulate_key(win.id, " ", "space");
+        show(cx);
+        cx.simulate_key(win.id, "", "Down");
+        cx.simulate_key(win.id, "", "Return");
+        assert_eq!(win.root().read(cx).picked, [11, 10, 21, 40, 11, 10]);
+    });
+}
+
+#[test]
 fn a_heading_names_its_choices_and_is_never_picked() {
     Application::headless().run(|cx| {
         let win = open(cx, 300.0, 200.0, Choices::default());

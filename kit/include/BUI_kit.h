@@ -301,6 +301,7 @@ typedef struct BKMenuSpec {
   int icon;
   const char *shortcut;
   int checked;          /* -1 none, 0/1 checkbox, 2/3 radio (BK_MENU_RADIO_*),
+                         * 4/5 checkbox with its own action (BK_MENU_CHECK_ACTION_*),
                          * BK_MENU_HEADING: a section heading, never picked */
   int enabled;
   void *ref;            /* callable for BK_EV_CALL (retained while open) */
@@ -313,6 +314,11 @@ typedef struct BKMenuSpec {
  * the items that follow it (a <select>'s <optgroup> label in the browser look). */
 #define BK_MENU_RADIO_OFF 2
 #define BK_MENU_RADIO_ON 3
+/* On a popup action with a ref, the checkbox and label emit BK_EV_CALL with
+ * the same ref. b is 1 for the checkbox (also Space outside search) and
+ * 0 for the label (also Return). Both actions dismiss the menu. */
+#define BK_MENU_CHECK_ACTION_OFF 4
+#define BK_MENU_CHECK_ACTION_ON 5
 #define BK_MENU_HEADING (-2)
 void BK_menubutton_set_items(BKNode *button, const BKMenuSpec *items, int n);
 void BK_open_menu(BKContext *ctx,
