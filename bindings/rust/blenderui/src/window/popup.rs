@@ -47,6 +47,8 @@ pub enum MenuMark {
     Check(bool),
     /// A check box with an action separate from the row's label.
     CheckAction { on: bool, id: usize },
+    /// A check box that toggles in place, optionally with its own action.
+    Toggle { on: bool, check_id: Option<usize> },
     /// One choice of several: a round mark with a dot on the chosen one.
     Radio(bool),
 }
@@ -84,6 +86,20 @@ impl<'a> PopupItem<'a> {
     #[must_use]
     pub fn check_action(self, on: bool, id: usize) -> Self {
         self.mark(MenuMark::CheckAction { on, id })
+    }
+
+    /// After `checked` or `check_action`, toggle the mark without dismissing
+    /// the menu. A separate label action still closes it.
+    #[must_use]
+    pub fn keep_open(mut self) -> Self {
+        if let Self::Action { mark: Some(mark), .. } = &mut self {
+            *mark = match *mark {
+                MenuMark::Check(on) => MenuMark::Toggle { on, check_id: None },
+                MenuMark::CheckAction { on, id } => MenuMark::Toggle { on, check_id: Some(id) },
+                other => other,
+            };
+        }
+        self
     }
 
     /// A radio mark on an action row: `on` for the chosen one of its choices.
@@ -173,13 +189,20 @@ fn rows(items: &[PopupItem<'_>], strings: &mut Vec<CString>, levels: &mut Vec<Ve
         PopupItem::Separator => blank,
         PopupItem::Heading(label) => sys::BKMenuSpec { text: keep(label, strings), checked: sys::BK_MENU_HEADING, ..blank },
         PopupItem::Action { id, label, shortcut, mark, enabled } => {
+            let checkbox = |on: bool, action: Option<usize>, flags| {
+                let state = match action {
+                    Some(_) if on => sys::BK_MENU_CHECK_ACTION_ON,
+                    Some(_) => sys::BK_MENU_CHECK_ACTION_OFF,
+                    None => c_int::from(on),
+                };
+                (state | flags, action.unwrap_or(*id))
+            };
             let (checked, check_id) = match *mark {
                 None => (-1, *id),
-                Some(MenuMark::Check(on)) => (c_int::from(on), *id),
                 Some(MenuMark::Radio(on)) => (if on { sys::BK_MENU_RADIO_ON } else { sys::BK_MENU_RADIO_OFF }, *id),
-                Some(MenuMark::CheckAction { on, id }) => {
-                    (if on { sys::BK_MENU_CHECK_ACTION_ON } else { sys::BK_MENU_CHECK_ACTION_OFF }, id)
-                }
+                Some(MenuMark::Check(on)) => checkbox(on, None, 0),
+                Some(MenuMark::CheckAction { on, id }) => checkbox(on, Some(id), 0),
+                Some(MenuMark::Toggle { on, check_id }) => checkbox(on, check_id, sys::BK_MENU_KEEP_OPEN),
             };
             // A stable, one-based row token survives filtering and nested menus.
             actions.push([*id, check_id]);

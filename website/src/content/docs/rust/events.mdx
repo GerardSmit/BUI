@@ -4,7 +4,7 @@ description: Respond to clicks, keys, the wheel and form changes, update your vi
 section: Rust
 order: 70
 languages: ["rust"]
-sources: ["docs/rust.md", "bindings/rust/blenderui/src/events.rs", "bindings/rust/blenderui/src/element.rs", "bindings/rust/blenderui/src/window.rs", "bindings/rust/blenderui/src/window/popup.rs", "kit/intern/kit_menus.c", "bindings/rust/blenderui/src/paint.rs", "bindings/rust/blenderui-macros/src/rsx.rs", "bindings/rust/blenderui/tests/headless.rs", "bindings/rust/blenderui/examples/showcase.rs"]
+sources: ["docs/rust.md", "bindings/rust/blenderui/src/events.rs", "bindings/rust/blenderui/src/element.rs", "bindings/rust/blenderui/src/window.rs", "bindings/rust/blenderui/src/window/popup.rs", "kit/intern/kit_menus.c", "bindings/rust/blenderui/src/paint.rs", "bindings/rust/blenderui-macros/src/rsx.rs", "bindings/rust/blenderui/tests/headless.rs", "bindings/rust/blenderui/tests/popups.rs", "bindings/rust/blenderui/examples/showcase.rs"]
 ---
 
 A UI that doesn't answer back is just a picture. **Events are how your code hears the user**: a click, a key, a dragged slider. Attach a listener to any element, change your state, and BUI redraws what changed.
@@ -114,30 +114,55 @@ Every listener (and `render`) gets the `Window`. What it can do:
 `window.open_menu` opens Blender's own popup menu above everything in the window, form fields included. Rows can show a shortcut, a check box (`.checked(on)`) or a radio mark (`.radio(on)`, one choice of several). You can disable a row or give it a submenu. `PopupItem::heading("…")` names the rows under it and is never picked. `on_pick` gets the chosen action's `id`. Dismissing the menu runs nothing.
 
 ```rust
-div().id("file").child("File").on_click(cx.listener(|_, _: &ClickEvent, window, cx| {
+let open_file_menu = cx.listener(|view, _: &ClickEvent, window, cx| {
     let editor = cx.weak_entity();
     let rows = [
         PopupItem::action(0, "Open…").shortcut("Ctrl O"),
         PopupItem::action(1, "Save").enabled(false),
         PopupItem::Separator,
-        PopupItem::action(2, "Word Wrap").checked(true),
+        PopupItem::action(2, "Word Wrap").checked(view.word_wrap).keep_open(),
         PopupItem::submenu("Recent", vec![PopupItem::action(3, "notes.txt")]),
     ];
     window.open_menu(PopupAnchor::Below("file"), &rows, move |id, _, cx| {
         editor.update(cx, |editor, cx| {
-            editor.run(id);
+            if id == 2 {
+                editor.word_wrap = !editor.word_wrap;
+            } else {
+                editor.run(id);
+            }
             cx.notify();
         });
     });
-}))
+});
 ```
 
-With `.checked(on)`, the whole row runs one action. To let the label open grid settings and the check box toggle the grid, use `PopupItem::action(10, "Grid").check_action(true, 11)`.
+Attach the listener to the element with the same `id` as the menu anchor.
 
-- Click the label or press <Kbd>Enter</Kbd> to send `10` to `on_pick`.
-- The checked box highlights separately when you hover over it. Click it to send `11`. You can also press <Kbd>Space</Kbd> on the highlighted row when you're not searching the menu.
+<Tabs sync="rust-syntax" label="Rust syntax">
+<Tab label="rsx!">
 
-Disabling the row disables both actions.
+```rust
+rsx! { <div id="file" onClick={open_file_menu}>"File"</div> }
+```
+
+</Tab>
+<Tab label="gpui builders">
+
+```rust
+div().id("file").child("File").on_click(open_file_menu)
+```
+
+</Tab>
+</Tabs>
+
+By default, picking a row closes the menu. Add `.keep_open()` after `.checked(on)` to let users change several settings without reopening the menu. Click anywhere on **Word Wrap** to flip its check mark and send `2` to `on_pick`. BUI keeps the search text and highlighted row. Save the new setting in your callback so you can pass it to `.checked(on)` next time.
+
+To give the check box its own action, use `PopupItem::action(10, "Grid").check_action(true, 11).keep_open()`.
+
+- Click the label or press <Kbd>Enter</Kbd> to open grid settings. BUI sends `10` to `on_pick` and closes the menu.
+- Hover over the box to highlight it separately. Click it to toggle the grid. BUI sends `11` and keeps the menu open.
+
+Outside a menu search, <Kbd>Space</Kbd> toggles the highlighted check box in both examples. Disabling a row disables all its actions.
 
 `PopupAnchor::Below(id)` puts the menu under that element, left edges aligned, or above it when there is no room below; `PopupAnchor::At(e.position)` opens a context menu at the pointer. The menu opens at the window's next render.
 

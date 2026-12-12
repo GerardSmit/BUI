@@ -204,7 +204,14 @@ static void menu_row_geom(BKNode *n, int row, int *r_y, int *r_h)
 
 static bool menu_check_action(const BKMenuSpec *it)
 {
-  return it->checked == BK_MENU_CHECK_ACTION_OFF || it->checked == BK_MENU_CHECK_ACTION_ON;
+  const int mark = it->checked & ~BK_MENU_KEEP_OPEN;
+  return mark == BK_MENU_CHECK_ACTION_OFF || mark == BK_MENU_CHECK_ACTION_ON;
+}
+
+static bool menu_keep_check(const BKMenuSpec *it)
+{
+  return it->ref && (it->checked == BK_MENU_KEEP_OPEN || it->checked == (BK_MENU_KEEP_OPEN | 1) ||
+                     (menu_check_action(it) && (it->checked & BK_MENU_KEEP_OPEN)));
 }
 
 /* The full icon column up to the label is a target, including the space around the mark. */
@@ -427,6 +434,23 @@ static BKNode *menu_root(BKNode *n)
   return n;
 }
 
+/* Search results and open submenus own copies. Update their source rows too,
+ * so clearing a search or returning to a submenu keeps the same checkmark. */
+static bool menu_sync_check(BKMenuSpec *items, int count, const BKMenuSpec *picked)
+{
+  for (int i = 0; i < count; i++) {
+    if (items[i].ref == picked->ref) {
+      items[i].checked = picked->checked;
+      return true;
+    }
+    if (items[i].nsub &&
+        menu_sync_check((BKMenuSpec *)items[i].sub, items[i].nsub, picked)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 static void menu_pick(BKNode *n, int row, bool check)
 {
   int count;
@@ -452,7 +476,18 @@ static void menu_pick(BKNode *n, int row, bool check)
     bk_search_recent_add(items[row].text);
   }
   bk_retain(ref);
-  BK_close_popups(ctx);
+  if (menu_keep_check(&items[row]) && (check || !menu_check_action(&items[row]))) {
+    items[row].checked ^= 1;
+    for (BKNode *p = n; p && p->cls == &bk_cls_menu; p = p->parent) {
+      if (MENU(p)->all != items) {
+        menu_sync_check(MENU(p)->all, MENU(p)->nall, &items[row]);
+      }
+    }
+    bk_invalidate(n);
+  }
+  else {
+    BK_close_popups(ctx);
+  }
   if (fn) {
     fn(data);
   }
@@ -680,8 +715,8 @@ static int menu_key(BKNode *n, BKEvent *e)
   /* typing always searches from the top menu (Blender menu search) */
   BKNode *root = menu_root(n);
   if (bk_keysym_is(e->keysym, "space") && !MENU(root)->query[0] && n->hot >= 0 &&
-      n->hot < count && menu_check_action(&items[n->hot])) {
-    menu_pick(n, n->hot, true);
+      n->hot < count && (menu_check_action(&items[n->hot]) || menu_keep_check(&items[n->hot]))) {
+    menu_pick(n, n->hot, menu_check_action(&items[n->hot]));
     return 1;
   }
   return menu_search_key(root, e);
@@ -803,7 +838,7 @@ static void menu_draw(BKNode *n)
         menu_radio_icon(icon_x, ry + rh * 0.5f, it->checked == BK_MENU_RADIO_ON);
       }
       else if (it->checked >= 0) {
-        const bool on = it->checked == 1 || it->checked == BK_MENU_CHECK_ACTION_ON;
+        const bool on = (it->checked & 1) != 0;
         menu_check_icon(icon_x, ry + rh * 0.5f, on, check_hot);
       }
       else if (it->icon) {

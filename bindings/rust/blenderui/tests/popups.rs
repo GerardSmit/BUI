@@ -151,6 +151,64 @@ fn a_checkbox_can_pick_a_different_action_from_its_label() {
 }
 
 #[test]
+fn persistent_checks_keep_the_highlight_and_search_until_a_command_is_picked() {
+    Application::headless().run(|cx| {
+        let win = open(cx, 520.0, 260.0, Menus::default());
+        cx.draw(win.id);
+        win.update(cx, |_, window, cx| {
+            let pick = cx.weak_entity();
+            let rows = [
+                PopupItem::action(10, "Start Paused").checked(false).keep_open(),
+                PopupItem::action(20, "Panel").check_action(true, 21).keep_open(),
+                PopupItem::submenu("Options", vec![PopupItem::action(30, "Wrap").checked(false).keep_open()]),
+            ];
+            window.open_menu(PopupAnchor::Below("file"), &rows, move |id, _, app| {
+                pick.update(app, |m, _| m.picked.push(id));
+            });
+        });
+        // Compare a scanline through the checkbox with the same row highlighted each time.
+        let mark = |cx: &mut App, b: Bounds<f32>| -> [u32; 8] {
+            let (width, _, pixels) = cx.draw(win.id);
+            let x = b.origin.x + 0.6 * b.size.height;
+            let at = centre(b).1 as usize * width + x as usize;
+            pixels[at - 4..at + 4].try_into().unwrap()
+        };
+        let rows = cx.menu_rows(win.id);
+        cx.simulate_key(win.id, "", "Down");
+        let before = mark(cx, rows[0].bounds);
+        cx.simulate_key(win.id, " ", "space");
+        assert_ne!(mark(cx, rows[0].bounds), before);
+        cx.simulate_key(win.id, "", "Return");
+        assert_eq!(mark(cx, rows[0].bounds), before);
+        assert_eq!(cx.menu_rows(win.id), rows, "repeated picks keep the same highlighted row");
+        assert_eq!(win.root().read(cx).picked, [10, 10]);
+
+        cx.simulate_key(win.id, "wrap", "w");
+        let filtered = cx.menu_rows(win.id);
+        assert_eq!(filtered.len(), 1);
+        assert!(filtered[0].text.ends_with("Wrap"));
+        let before = mark(cx, filtered[0].bounds);
+        cx.simulate_key(win.id, "", "Return");
+        assert_eq!(cx.menu_rows(win.id), filtered, "the search remains active");
+        let after = mark(cx, filtered[0].bounds);
+        assert_ne!(after, before);
+        cx.simulate_key(win.id, "", "Escape");
+        assert_eq!(cx.menu_rows(win.id), rows, "Escape clears the search first");
+        cx.simulate_key(win.id, "wrap", "w");
+        assert_eq!(mark(cx, filtered[0].bounds), after, "a new search sees the updated submenu check");
+        cx.simulate_key(win.id, "", "Escape");
+
+        cx.simulate_key(win.id, "", "Down");
+        cx.simulate_key(win.id, "", "Down");
+        cx.simulate_key(win.id, " ", "space");
+        assert_eq!(cx.menu_rows(win.id), rows, "the separate checkbox keeps its menu");
+        cx.simulate_key(win.id, "", "Return");
+        assert_eq!(win.root().read(cx).picked, [10, 10, 30, 21, 20]);
+        assert!(!cx.window(win.id).unwrap().has_popup(), "activating the label closes the menu");
+    });
+}
+
+#[test]
 fn a_heading_names_its_choices_and_is_never_picked() {
     Application::headless().run(|cx| {
         let win = open(cx, 300.0, 200.0, Choices::default());

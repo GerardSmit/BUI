@@ -242,6 +242,8 @@ pub const BK_MENU_RADIO_ON: c_int = 3;
 pub const BK_MENU_CHECK_ACTION_OFF: c_int = 4;
 /// A checked box with its own action.
 pub const BK_MENU_CHECK_ACTION_ON: c_int = 5;
+/// OR into a checkbox with a unique row ref to flip it without dismissing the menu.
+pub const BK_MENU_KEEP_OPEN: c_int = 8;
 /// `BKMenuSpec::checked`: a heading over the rows that follow; never picked.
 pub const BK_MENU_HEADING: c_int = -2;
 

@@ -1397,7 +1397,8 @@ What's in the box:
   (`window.open_menu`, with shortcuts, check boxes and submenus) and its
   tooltips for every `.title(..)`, drawn above everything in the window.
   Use `.check_action(on, id)` to give a check box its own action alongside
-  the menu row's main action.
+  the menu row's main action. Add `.keep_open()` after `.checked(on)` or
+  `.check_action(on, id)` to toggle several settings without reopening the menu.
 - **Headless testing**: `Application::headless()`, screenshots, simulated
   input.
 

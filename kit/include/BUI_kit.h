@@ -316,9 +316,12 @@ typedef struct BKMenuSpec {
 #define BK_MENU_RADIO_ON 3
 /* On a popup action with a ref, the checkbox and label emit BK_EV_CALL with
  * the same ref. b is 1 for the checkbox (also Space outside search) and
- * 0 for the label (also Return). Both actions dismiss the menu. */
+ * 0 for the label (also Return). Both actions dismiss the menu by default. */
 #define BK_MENU_CHECK_ACTION_OFF 4
 #define BK_MENU_CHECK_ACTION_ON 5
+/* OR into a checkbox mark (0/1 or BK_MENU_CHECK_ACTION_*) with a unique ref.
+ * A checkbox pick flips its mark in place. A separate label still dismisses. */
+#define BK_MENU_KEEP_OPEN 8
 #define BK_MENU_HEADING (-2)
 void BK_menubutton_set_items(BKNode *button, const BKMenuSpec *items, int n);
 void BK_open_menu(BKContext *ctx,
