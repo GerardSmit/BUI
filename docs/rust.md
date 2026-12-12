@@ -399,6 +399,13 @@ Layout is computed with [taffy](https://github.com/DioxusLabs/taffy):
 - **`<details>` / `<summary>`**: clicking the summary toggles the details
   (`.open(true)` sets the initial state); `<dialog>` shows with `.open(true)`.
 
+During `render`, `window.bounds_of(id)` reads an element's position and size
+from the last layout. CSS `@container` queries also use the last layout.
+If resizing the window changes those measurements, BUI repeats layout in the
+same frame without waiting for a timer. It stops after four passes even if
+the measurements keep changing. On Windows, the host presents the frame
+once when `WM_PAINT` asks it to redraw an exposed area.
+
 ## Form controls
 
 Outside `styled`, form elements look and behave like Chrome's (its colors and
@@ -668,7 +675,6 @@ Not done yet:
 - **Parsed, not applied:** OpenType font features (`font-feature-settings`, `font-variant-numeric` ...): the text engine has no shaping, and Blender's text library doesn't either. Multi-column layout (`columns`), `writing-mode`, `scroll-padding` / `scroll-margin`.
 - **3D transforms:** `perspective`, `rotateX` / `rotateY`, `matrix3d` have no effect; 2D transforms don't change hit testing (clicks use the untransformed box).
 - **Animations:** no `animationend` / `transitionend` events, no animations on `::before` / `::after`, and an element starts transitions only when it already had a `transition` in the previous frame (e.g. not when `transition` appears only under `:hover` on the first hover). Lengths mixing units that resolve differently (`50%` to `100px`, `auto`) flip at 50% instead of going through `calc()`.
-- **`@container` timing:** queries use the container's size from the previous layout; when it changes, the window renders once more.
 - **Effects:** `filter: url(#svg)`, `clip-path: path()`, and `mix-blend-mode` across stacking contexts (it blends with what was painted before it).
 - **The rest of the W3C property index:** 355 entries this engine doesn't know, mostly drafts, speech, paged media and SVG.
 - **`all`:** counted as parsed-only. Its CSS-wide keywords (`all: initial`, `inherit`, `unset`, `revert`) reset an element's computed style; there's nothing else it can take.

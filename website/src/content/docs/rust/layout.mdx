@@ -130,7 +130,7 @@ With that, one wheel notch moves exactly one page. `scroll-padding`, `scroll-mar
 @container side (max-width: 150px) { .label { display: none } }
 ```
 
-Queries use the container's size from the previous layout. When that size changes, the window simply renders once more.
+As you narrow the window, the labels disappear as soon as the sidebar reaches 150px. Both `@container` and `window.bounds_of(id)` read measurements from the previous layout. If a resize changes those measurements, BUI repeats layout before painting the same frame. You don't need a timer or a call to `window.refresh()`.
 
 ## Right-to-left text
 
@@ -149,6 +149,8 @@ Right-to-left text is reordered but not shaped, so Arabic letters don't join yet
 ## How it's fast
 
 Your `render()` builds a fresh element tree every frame, but layout doesn't start from zero. The taffy tree persists between frames and is reconciled by key, so only subtrees that changed are laid out again. The repository's tests check that an incrementally updated frame matches a fresh render pixel for pixel.
+
+On Windows, when a resize exposes part of the window, BUI presents the frame once per `WM_PAINT` request.
 
 <Callout type="joke">
 Centering a div takes one line here: `.flex().items_center().justify_center()`. We checked. Twice.

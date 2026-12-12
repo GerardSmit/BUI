@@ -685,9 +685,10 @@ static void do_render(BKWindow *win)
   const int regions = BK_render(win->ctx, win->raster, w, h, win->full);
   ime_sync(win); /* the draw placed the caret */
   QueryPerformanceCounter(&t1);
+  const int full = resized || win->full;
   win->full = 0;
-  if (regions || resized) {
-    present(win, resized);
+  if (regions || full) {
+    present(win, full);
     win->frames++;
   }
   QueryPerformanceCounter(&t2);
@@ -901,7 +902,6 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
       EndPaint(hwnd, &ps);
       win->full = 1;
       do_render(win);
-      present(win, 1);
       return 0;
     }
     case WM_ERASEBKGND:
@@ -915,7 +915,14 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
       if (GetActiveWindow() == hwnd) {
         apply_confine(win, 1);
       }
-      host_request(win);
+      if (win->user_sizing && wp != SIZE_MINIMIZED) {
+        /* Paint the new client area inside the system's modal sizing loop. Shrinking
+         * need not expose any pixels, and posted renders can trail the drag. */
+        RedrawWindow(hwnd, NULL, NULL, RDW_INVALIDATE | RDW_UPDATENOW);
+      }
+      else {
+        host_request(win);
+      }
       return 0;
     case WM_MOVE:
       if (GetActiveWindow() == hwnd) {

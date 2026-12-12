@@ -25,6 +25,8 @@ use blenderui_sys as sys;
 
 mod popup;
 #[cfg(test)]
+mod resize_tests;
+#[cfg(test)]
 mod wheel_tests;
 pub use popup::{MenuMark, MenuRow, PopupAnchor, PopupItem};
 
@@ -634,13 +636,7 @@ impl App {
                 }
                 Some(_) => {}
                 None => {
-                    for _ in 0..4 {
-                        self.with_window(id, |w, app| w.rebuild(app));
-                        let Some(w) = self.windows[id].as_deref() else { break };
-                        if !w.dirty || w.bounds_chain == 0 {
-                            break;
-                        }
-                    }
+                    self.with_window(id, Window::rebuild);
                 }
             }
         }
@@ -995,7 +991,6 @@ pub struct Window {
     view: Option<ViewFn>,
     frame: Option<Frame>,
     bounds_read: RefCell<Vec<(Key, Option<Bounds<f32>>)>>,
-    bounds_chain: u8,
     /// Styles, text widths, images, the author sheet and the taffy tree:
     /// kept across frames.
     caches: LayoutCaches,
@@ -1074,7 +1069,6 @@ impl Window {
                 client_titlebar: false,
                 caption_max: [0; 4],
                 bounds_read: RefCell::default(),
-                bounds_chain: 0,
             };
             if headless {
                 win.scale = sys::BK_scale().max(1.0);
@@ -1420,8 +1414,21 @@ impl Window {
     // -- render -----------------------------------------------------------------------------
 
     fn rebuild(&mut self, app: &mut App) {
+        // A view can read its previous bounds, or query a container whose size depends on
+        // its children. Settle those dependencies before painting this frame, even when
+        // the next input changes the viewport again. Bound cyclic layouts to four passes.
+        const MAX_PASSES: usize = 4;
+        for pass in 1..=MAX_PASSES {
+            if self.rebuild_pass(app, pass == MAX_PASSES) {
+                break;
+            }
+        }
+    }
+
+    /// False when layout needs another pass before the view can be painted.
+    fn rebuild_pass(&mut self, app: &mut App, last: bool) -> bool {
         // the view is moved out while it renders (it gets `&mut Window`)
-        let Some(view) = self.view.take() else { return };
+        let Some(view) = self.view.take() else { return true };
         self.dirty = false;
         self.bounds_read.borrow_mut().clear();
         let root = {
@@ -1449,14 +1456,11 @@ impl Window {
         let bounds_moved = self.read_bounds_moved(&frame);
         // lay out again before painting and placing the kit's widgets, so a frame laid out with
         // stale bounds or container sizes is never shown (nor its widgets hit-tested)
-        if (bounds_moved || container_changed) && self.bounds_chain < 3 {
-            self.bounds_chain += 1;
+        if (bounds_moved || container_changed) && !last {
             self.frame = Some(frame);
             crate::hooks::end();
-            self.dirty = true;
-            return;
+            return false;
         }
-        self.bounds_chain = 0;
         let p = &mut self.painter;
         p.reset();
         {
@@ -1502,6 +1506,7 @@ impl Window {
         if animating {
             self.request_animation_frame();
         }
+        true
     }
 
     // -- events ------------------------------------------------------------------------------
@@ -1621,7 +1626,10 @@ impl Window {
                 let phys = (ev.a as i32, ev.b as i32);
                 if phys != self.phys && phys.0 > 0 && phys.1 > 0 {
                     self.phys = phys;
-                    self.dirty = true;
+                    // The kit reports the canvas size after arranging the tree, before
+                    // drawing it. Replace the display list now: a timer can be starved
+                    // for the whole drag while the kit keeps presenting the old list.
+                    self.rebuild(app);
                 }
             }
             sys::BK_EV_MOTION | sys::BK_EV_ENTER => {
