@@ -110,6 +110,13 @@ contents, a checkbox you clicked, which `<details>` are open).
 to the display, `set_vsync(false)` lifts the cap).
 A `<title>` element sets the window title too.
 
+On Windows, each window follows the scale of its current monitor. BUI updates
+text and layout when you move a window between displays. Pointer events and
+element bounds both use logical pixels, so you can compare them directly.
+For a buffer sized in device pixels, multiply the logical dimensions by that
+window's current `scale_factor()`. Set `BUI_UI_SCALE=1.5` before launch to
+use a fixed scale on all monitors.
+
 ## Markup: `rsx!` / `view!`
 
 JSX-style markup, lowered at compile time to the same builder calls (no runtime parsing):

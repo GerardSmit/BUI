@@ -1237,8 +1237,10 @@ A **window host** puts a kit context in a top-level window and feeds it input.
 | **Tk**                               | Python, anywhere                   | A stdlib `tkinter` window that shows the kit's frame buffer. `BUI_HOST=tk` forces it; it's also the fallback where no native host works.                                                                                                                                                                                                                                                                                                                                                         |
 | **Headless**                         | Everywhere                         | No window: render into a raster for tests and screenshots, with a virtual clock that steps animations exactly.                                                                                                                                                                                                                                                                                                                                                                                   |
 
-`BUI_UI_SCALE=1.5` fixes the UI scale instead of following the display (1 is
-Blender's default, 20 px widgets). More:
+On Windows, each Rust window follows its own monitor's scale. Move a window
+between displays and BUI updates its text, layout and pointer coordinates
+without changing the other windows. Set `BUI_UI_SCALE=1.5` to use a fixed
+scale across displays (1 is Blender's default, 20 px widgets). More:
 [Window hosts](https://bui.preetham.top/docs/concepts/window-hosts/).
 
 ## 22. Text and fonts

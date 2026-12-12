@@ -4,7 +4,7 @@ description: Respond to clicks, keys, the wheel and form changes, update your vi
 section: Rust
 order: 70
 languages: ["rust"]
-sources: ["docs/rust.md", "bindings/rust/blenderui/src/events.rs", "bindings/rust/blenderui/src/element.rs", "bindings/rust/blenderui/src/window.rs", "bindings/rust/blenderui/src/window/popup.rs", "kit/intern/kit_menus.c", "bindings/rust/blenderui/src/paint.rs", "bindings/rust/blenderui-macros/src/rsx.rs", "bindings/rust/blenderui/tests/headless.rs", "bindings/rust/blenderui/tests/popups.rs", "bindings/rust/blenderui/examples/showcase.rs"]
+sources: ["docs/rust.md", "bindings/rust/blenderui/src/events.rs", "bindings/rust/blenderui/src/element.rs", "bindings/rust/blenderui/src/window.rs", "bindings/rust/blenderui/src/window/popup.rs", "kit/intern/kit_menus.c", "kit/intern/kit_window_win32.c", "bindings/rust/blenderui/src/paint.rs", "bindings/rust/blenderui-macros/src/rsx.rs", "bindings/rust/blenderui/tests/headless.rs", "bindings/rust/blenderui/tests/popups.rs", "bindings/rust/blenderui/examples/showcase.rs"]
 ---
 
 A UI that doesn't answer back is just a picture. **Events are how your code hears the user**: a click, a key, a dragged slider. Attach a listener to any element, change your state, and BUI redraws what changed.
@@ -108,6 +108,10 @@ Every listener (and `render`) gets the `Window`. What it can do:
 | `is_animating()`, `needs_render()` | Whether CSS animations are running, or a render is pending |
 | `open_menu(anchor, items, on_pick)` | Open a popup menu below an element or at a point (see below) |
 | `close_popups()`, `has_popup()` | Close every popup, or ask whether one is open |
+
+On Windows, each window follows its own monitor's scale. When you move a window to another display, BUI updates its text and layout. Pointer positions and element bounds stay in logical pixels, so you can compare them directly.
+
+If you draw into a buffer measured in device pixels, read `window.scale_factor()` for that window when you size the buffer. Set `BUI_UI_SCALE=1.5` before launch to try a fixed scale on all displays.
 
 ### Menus and tooltips
 

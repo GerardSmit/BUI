@@ -351,6 +351,15 @@ pub(crate) struct LayoutCaches {
 }
 
 impl LayoutCaches {
+    /// Text advances and resolution queries can change at the same logical viewport size.
+    pub(crate) fn set_scale(&mut self, scale: f32) {
+        self.text.set_scale(scale);
+        self.matched.map.clear();
+        for &(id, _) in self.recon.map.values() {
+            self.taffy.mark_dirty(id);
+        }
+    }
+
     /// After a layout: record query containers' sizes. True when the
     /// window must render again (an `@container` query may match differently).
     pub(crate) fn after_layout(&mut self, frame: &Frame) -> bool {
@@ -2233,6 +2242,7 @@ pub(crate) fn layout(root: AnyElement, viewport: (f32, f32), state: &UiState, ca
         caches.matched.author = caches.author.hash;
     }
     let ua_styled = ua_styled_stylesheet();
+    let media = crate::css::MediaEnv { scale: caches.text.scale(), ..crate::css::MediaEnv::viewport(viewport) };
     let LayoutCaches { styles, text, images, author, taffy, box_of, acc, matched, recon, text_box, containers,
                        wrap_widths, anim, .. } = caches;
     let mut b = Builder {
@@ -2252,9 +2262,9 @@ pub(crate) fn layout(root: AnyElement, viewport: (f32, f32), state: &UiState, ca
         author: &author.sheet,
         ua_styled: &ua_styled,
         author_hash: author.hash,
-        ua_media: ua_stylesheet().media_results(&crate::css::MediaEnv::viewport(viewport)),
-        ua_styled_media: ua_styled.media_results(&crate::css::MediaEnv::viewport(viewport)),
-        au_media: author.sheet.media_results(&crate::css::MediaEnv::viewport(viewport)),
+        ua_media: ua_stylesheet().media_results(&media),
+        ua_styled_media: ua_styled.media_results(&media),
+        au_media: author.sheet.media_results(&media),
         state,
         viewport,
         title,

@@ -142,6 +142,10 @@ impl Default for TextCache {
 }
 
 impl TextCache {
+    pub(crate) fn scale(&self) -> f32 {
+        self.scale
+    }
+
     /// Measure for a window drawn at `scale` device pixels per logical pixel.
     pub(crate) fn set_scale(&mut self, scale: f32) {
         self.fonts.clear();

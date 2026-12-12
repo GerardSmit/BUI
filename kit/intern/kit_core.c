@@ -432,7 +432,7 @@ void bk_natural(BKNode *n, int *r_w, int *r_h)
   *r_h = n->nat_h;
 }
 
-int bk_configure_pending;
+static int bk_configure_pending;
 
 void bk_arrange(BKNode *n, int x, int y, int w, int h)
 {
@@ -886,12 +886,12 @@ typedef struct Notify {
   int kind;
 } Notify;
 
-static void notify_collect(BKNode *n, Notify *out, int *count, int max)
+static void notify_collect(BKNode *n, Notify *out, int *count, int max, bool rescaled)
 {
   if (*count >= max) {
     return;
   }
-  if (n->flags & NF_CONFIGURED) {
+  if ((n->flags & NF_CONFIGURED) || (rescaled && (n->flags & NF_EVENTS))) {
     n->flags &= ~NF_CONFIGURED;
     out[(*count)++] = (Notify){n, BK_EV_CONFIGURE};
   }
@@ -905,22 +905,22 @@ static void notify_collect(BKNode *n, Notify *out, int *count, int max)
     }
   }
   for (int i = 0; i < n->nkids; i++) {
-    notify_collect(n->kids[i], out, count, max);
+    notify_collect(n->kids[i], out, count, max, rescaled);
   }
 }
 
 /* Tell the host what layout and input changed: a widget's geometry (Tk's
  * <Configure>) and scrolled views (Tk's x/yscrollcommand). One shared pass
  * after input and after layout. */
-void bk_views_check(BKContext *ctx)
+static void bk_views_check(BKContext *ctx, bool rescaled)
 {
-  if ((!g_view_watchers && !bk_configure_pending) || !ctx->root) {
+  if ((!g_view_watchers && !bk_configure_pending && !rescaled) || !ctx->root) {
     return;
   }
   bk_configure_pending = 0;
   Notify changed[128];
   int count = 0;
-  notify_collect(ctx->root, changed, &count, 128);
+  notify_collect(ctx->root, changed, &count, 128, rescaled);
   for (int i = 0; i < count; i++) { /* after the walk: callbacks may edit the tree */
     BKNode *n = changed[i].node;
     bk_emit(n, changed[i].kind, NULL, changed[i].kind == BK_EV_CONFIGURE ? n->w : 0,
@@ -2244,11 +2244,13 @@ int BK_render(BKContext *ctx, BuiRaster *r, int w, int h, int full)
   bk_draw.r = r;
   ctx->raster = r;
   anim_step(ctx);
-  if (w != ctx->win_w || h != ctx->win_h || BUI_raster_width(r) != w ||
+  const bool rescaled = ctx->layout_scale != bk_scale_fac;
+  if (rescaled || w != ctx->win_w || h != ctx->win_h || BUI_raster_width(r) != w ||
       BUI_raster_height(r) != h)
   {
     ctx->win_w = w;
     ctx->win_h = h;
+    ctx->layout_scale = bk_scale_fac;
     ctx->layout_dirty = true;
   }
   if (full || ctx->layout_dirty) {
@@ -2257,7 +2259,7 @@ int BK_render(BKContext *ctx, BuiRaster *r, int w, int h, int full)
   if (ctx->layout_dirty) {
     layout(ctx);
   }
-  bk_views_check(ctx);
+  bk_views_check(ctx, rescaled);
   if (ctx->layout_dirty) { /* a scroll command changed the layout */
     layout(ctx);
   }
@@ -3438,7 +3440,7 @@ int BK_eval_number(const char *expr, double *r_value)
   ctx->in_input++; \
   const int r = call; \
   ctx->in_input--; \
-  bk_views_check(ctx); \
+  bk_views_check(ctx, false); \
   return r
 
 int BK_press(BKContext *ctx, int x, int y, int mods)
@@ -3547,7 +3549,7 @@ int BK_button(BKContext *ctx, int x, int y, int button, int release, int mods)
       in_BK_press(ctx, x, y, mods | bit);
       ctx->press_button = button;
       ctx->in_input--;
-      bk_views_check(ctx);
+      bk_views_check(ctx, false);
       return 1;
     }
     if (release && ctx->grab && ctx->press_button == button) {
@@ -3556,7 +3558,7 @@ int BK_button(BKContext *ctx, int x, int y, int button, int release, int mods)
       in_BK_release(ctx, x, y, mods | bit);
       ctx->press_button = 0;
       ctx->in_input--;
-      bk_views_check(ctx);
+      bk_views_check(ctx, false);
       return 1;
     }
   }

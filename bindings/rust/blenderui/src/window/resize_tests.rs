@@ -1,5 +1,5 @@
 use super::*;
-use crate::prelude::{body, canvas_with, ParentElement, Styled};
+use crate::prelude::{body, canvas_with, div, style, ParentElement, Styled};
 
 #[derive(Default)]
 struct Panel {
@@ -46,5 +46,70 @@ fn each_resize_paints_with_current_bounds_before_dispatch_returns() {
                 }
             }
         }).unwrap();
+    });
+}
+
+struct DensityProbe;
+
+impl Render for DensityProbe {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        body().m_0()
+            .child(style().child("
+                #probe { width: 80px; height: 20px }
+                @media (min-resolution: 1.5dppx) { #probe { width: 160px } }
+            "))
+            .child(div().id("probe"))
+    }
+}
+
+#[test]
+fn kit_reports_a_scale_change_even_at_the_same_pixel_size() {
+    Application::headless().run(|cx| {
+        let win = cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| DensityProbe)).unwrap();
+        cx.draw_damage(win.id);
+        let w = cx.window(win.id).unwrap();
+        let (width, height) = w.phys;
+        // SAFETY: this test owns the UI thread and the window's raster already exists.
+        // Restore the kit scale before inspecting the configure events from the render.
+        unsafe {
+            let original = sys::BK_scale();
+            sys::BK_set_scale(if original == 1.5 { 1.0 } else { 1.5 });
+            sys::BK_render(w.ctx, w.raster, width, height, 0);
+            sys::BK_set_scale(original);
+        }
+        let event = std::iter::from_fn(queue_pop)
+            .find(|e| e.node == w.canvas && e.kind == sys::BK_EV_CONFIGURE)
+            .expect("the logical size changed even though the canvas has the same pixel bounds");
+        assert_eq!((event.a as i32, event.b as i32), (width, height));
+    });
+}
+
+#[test]
+fn scale_changes_update_the_viewport_and_resolution_queries_per_window() {
+    Application::headless().run(|cx| {
+        let open = |cx: &mut App| {
+            cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| DensityProbe)).unwrap().id
+        };
+        let moving = open(cx);
+        let fixed = open(cx);
+        cx.with_window(fixed.0, |w, app| w.configure((600, 300), 1.25, app)).unwrap();
+        for (physical, scale, logical, width) in [
+            ((600, 300), 1.0, (600.0, 300.0), 80.0),
+            ((600, 300), 1.5, (400.0, 200.0), 160.0),
+            ((600, 300), 1.0, (600.0, 300.0), 80.0),
+            // Same logical viewport as before, but the media query must still change.
+            ((900, 450), 1.5, (600.0, 300.0), 160.0),
+        ] {
+            cx.with_window(moving.0, |w, app| {
+                w.configure(physical, scale, app);
+                assert_eq!(w.viewport(), logical);
+                assert_eq!(w.bounds_of("probe").unwrap().size.width, width);
+            }).unwrap();
+            cx.with_window(fixed.0, |w, app| {
+                w.rebuild(app);
+                assert_eq!(w.viewport(), (480.0, 240.0));
+                assert_eq!(w.bounds_of("probe").unwrap().size.width, 80.0);
+            }).unwrap();
+        }
     });
 }

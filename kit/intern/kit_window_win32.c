@@ -142,6 +142,7 @@ static int (*g_stop)(void) = NULL;
 static HWND g_wake_hwnd = NULL;
 static void (*g_wake_cb)(void) = NULL;
 static volatile LONG g_wake_pending = 0;
+static void dpi_awareness(void);
 
 static LRESULT CALLBACK wake_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
@@ -161,6 +162,7 @@ int bk_window_wake_ready(void)
   if (g_wake_hwnd) {
     return 1;
   }
+  dpi_awareness(); /* the message-only window can be the process's first HWND */
   WNDCLASSW wc = {0};
   wc.lpfnWndProc = wake_proc;
   wc.hInstance = GetModuleHandleW(NULL);
@@ -211,26 +213,34 @@ static void dpi_awareness(void)
   done = 1;
   typedef BOOL(WINAPI * SetCtx)(HANDLE);
   SetCtx set_ctx = (SetCtx)(void *)user32_proc("SetProcessDpiAwarenessContext");
-  if (!set_ctx || !set_ctx((HANDLE)-4 /* PER_MONITOR_AWARE_V2 */)) {
+  if (!set_ctx) {
     SetProcessDPIAware();
+  }
+  else if (!set_ctx((HANDLE)-4 /* PER_MONITOR_AWARE_V2 */) && GetLastError() == ERROR_INVALID_PARAMETER) {
+    set_ctx((HANDLE)-3 /* PER_MONITOR_AWARE on Windows 10 before 1703 */);
   }
 }
 
-/* The DPI of the monitor the window is on (96 without per-monitor DPI or a window). */
+/* Use the system DPI only until Windows has chosen a monitor for the window. */
 static UINT window_dpi(HWND hwnd)
 {
   typedef UINT(WINAPI * GetDpi)(HWND);
   GetDpi get = (GetDpi)(void *)user32_proc("GetDpiForWindow");
-  return (get && hwnd) ? get(hwnd) : 96;
+  const UINT dpi = (get && hwnd) ? get(hwnd) : 0;
+  if (dpi) {
+    return dpi;
+  }
+  HDC dc = GetDC(NULL);
+  const int system_dpi = GetDeviceCaps(dc, LOGPIXELSX);
+  ReleaseDC(NULL, dc);
+  return system_dpi > 0 ? (UINT)system_dpi : 96;
 }
 
-static float window_dpi_scale(HWND hwnd)
+static float window_dpi_scale(UINT dpi)
 {
   const char *env = getenv("BUI_UI_SCALE");
-  if (env && atof(env) > 0) {
-    return (float)atof(env);
-  }
-  return BK_MAX(1.0f, window_dpi(hwnd) / 96.0f);
+  const float fixed = env ? (float)atof(env) : 0.0f;
+  return BK_CLAMP(fixed > 0 ? fixed : dpi / 96.0f, 0.5f, 4.0f);
 }
 
 /* The sizing border's thickness at the window's DPI: the band along the top of a client-drawn
@@ -864,12 +874,8 @@ static int held_button(void)
   return GetKeyState(VK_LBUTTON) < 0 ? 1 : GetKeyState(VK_RBUTTON) < 0 ? 3 : 0;
 }
 
-static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+static LRESULT window_message(BKWindow *win, HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
-  BKWindow *win = (BKWindow *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
-  if (!win) {
-    return DefWindowProcW(hwnd, msg, wp, lp);
-  }
   BKContext *ctx = win->ctx;
   switch (msg) {
     case WM_BK_RENDER:
@@ -930,15 +936,13 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
       }
       break;
     case WM_DPICHANGED: {
-      win->scale = HIWORD(wp) / 96.0f;
-      if (!getenv("BUI_UI_SCALE")) {
-        BK_set_scale(win->scale);
-      }
+      /* SetWindowPos can paint synchronously during a drag. Measure at the new DPI first. */
+      win->scale = window_dpi_scale(HIWORD(wp));
+      BK_set_scale(win->scale);
+      BK_node_relayout(ctx->root);
       const RECT *r = (const RECT *)lp;
       SetWindowPos(hwnd, NULL, r->left, r->top, r->right - r->left, r->bottom - r->top,
                    SWP_NOZORDER | SWP_NOACTIVATE);
-      BK_node_relayout(ctx->root);
-      host_request(win);
       return 0;
     }
     case WM_NCCALCSIZE:
@@ -1232,6 +1236,21 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
   return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
+static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+  BKWindow *win = (BKWindow *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+  if (!win) {
+    return DefWindowProcW(hwnd, msg, wp, lp);
+  }
+  /* Drawing and input share the kit's widget metrics. A nested message can belong
+   * to another monitor, so restore the calling window's scale on return. */
+  const float previous = BK_scale();
+  BK_set_scale(win->scale);
+  const LRESULT result = window_message(win, hwnd, msg, wp, lp);
+  BK_set_scale(previous);
+  return result;
+}
+
 BKWindow *BK_window_new(BKContext *ctx, const char *title, int width, int height)
 {
   dpi_awareness();
@@ -1256,17 +1275,8 @@ BKWindow *BK_window_new(BKContext *ctx, const char *title, int width, int height
   win->raster = BUI_raster_create(1, 1);
   win->next_timer = 1;
   win->opacity = 255;
-  win->scale = window_dpi_scale(NULL);
-  {
-    /* system DPI until the window exists */
-    HDC dc = GetDC(NULL);
-    const int dpi = GetDeviceCaps(dc, LOGPIXELSX);
-    ReleaseDC(NULL, dc);
-    if (!getenv("BUI_UI_SCALE")) {
-      win->scale = BK_MAX(1.0f, dpi / 96.0f);
-    }
-  }
-  BK_set_scale(win->scale);
+  const UINT initial_dpi = window_dpi(NULL);
+  win->scale = window_dpi_scale(initial_dpi);
   RECT r = {0, 0, (LONG)(width * win->scale), (LONG)(height * win->scale)};
   AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
   wchar_t *wt = utf8_to_wide(title);
@@ -1281,6 +1291,12 @@ BKWindow *BK_window_new(BKContext *ctx, const char *title, int width, int height
   }
   SetWindowLongPtrW(win->hwnd, GWLP_USERDATA, (LONG_PTR)win);
   g_open++;
+  const UINT dpi = window_dpi(win->hwnd);
+  if (dpi != initial_dpi) {
+    win->scale = window_dpi_scale(dpi);
+    BK_window_set_size(win, width, height);
+  }
+  BK_set_scale(win->scale);
   if (BUI_gpu_default()) {
     gpu_attach(win);
   }
@@ -1393,8 +1409,11 @@ int BK_window_frames(BKWindow *win)
 void BK_window_render_now(BKWindow *win)
 {
   if (win->hwnd) {
+    const float previous = BK_scale();
+    BK_set_scale(win->scale);
     win->render_pending = 0;
     do_render(win);
+    BK_set_scale(previous);
   }
 }
 

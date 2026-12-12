@@ -501,8 +501,6 @@ bool bk_hovered(const BKNode *n);
 bool bk_pressed(const BKNode *n);
 void bk_emit(BKNode *n, int kind, void *ref, double a, double b);
 void bk_view_fractions(BKNode *n, int axis, float *r_first, float *r_last);
-void bk_views_check(BKContext *ctx);
-extern int bk_configure_pending;
 void bk_changed(BKNode *n); /* invalidate + emit change + C hook */
 char *bk_strdup(const char *s);
 void bk_set_text(char **dst, const char *s);
@@ -600,6 +598,7 @@ struct BKContext {
   int cursor;
   /* window / region */
   int win_w, win_h, scroll, content_h, header_h;
+  float layout_scale; /* a DPI change can leave the client size in pixels unchanged */
   int scroll_alpha; /* View2D.alpha_vert of the region scrollbar (0..255) */
   /* damage */
   bool layout_dirty, full_dirty;

@@ -467,8 +467,10 @@ impl App {
                     sys::BK_window_wm(*n, c"resizable".as_ptr(), 0.0, 0.0);
                 }
                 if let Some(m) = options.window_min_size {
-                    sys::BK_window_wm(*n, c"minsize".as_ptr(), (m.width.0 * w.scale) as f64,
-                                      (m.height.0 * w.scale) as f64);
+                    // Windows applies the current monitor scale in WM_GETMINMAXINFO.
+                    let factor = if cfg!(windows) { 1.0 } else { w.scale };
+                    sys::BK_window_wm(*n, c"minsize".as_ptr(), (m.width.0 * factor) as f64,
+                                      (m.height.0 * factor) as f64);
                 }
                 if options.window_background == WindowBackgroundAppearance::Transparent {
                     sys::BK_window_wm(*n, c"transparent".as_ptr(), 1.0, 0.0);
@@ -1075,7 +1077,12 @@ impl Window {
                 win.phys = ((w * win.scale).round() as i32, (h * win.scale).round() as i32);
             } else {
                 let t = CString::new(title).unwrap_or_default();
+                let previous = sys::BK_scale();
                 let n = sys::BK_window_new(ctx, t.as_ptr(), w.round() as c_int, h.round() as c_int);
+                // Win32 scopes the kit metrics to each message, including nested callbacks.
+                if cfg!(windows) {
+                    sys::BK_set_scale(previous);
+                }
                 if n.is_null() {
                     return Err("could not create a native window".into());
                 }
@@ -1083,11 +1090,11 @@ impl Window {
                                                   on_close: Some(on_close), on_frame: Some(on_frame),
                                                   on_focus: Some(on_focus) };
                 sys::BK_window_set_callbacks(n, &cb);
-                win.scale = sys::BK_scale().max(0.5);
-                win.phys = ((w * win.scale).round() as i32, (h * win.scale).round() as i32);
                 win.native = Some(n);
+                win.scale = win.native_scale();
+                win.phys = ((w * win.scale).round() as i32, (h * win.scale).round() as i32);
             }
-            win.caches.text.set_scale(win.scale);
+            win.caches.set_scale(win.scale);
             Ok(win)
         }
     }
@@ -1411,9 +1418,37 @@ impl Window {
         (self.phys.0 as f32 / self.scale, self.phys.1 as f32 / self.scale)
     }
 
+    fn native_scale(&self) -> f32 {
+        let Some(n) = self.native else { return self.scale };
+        let (mut scale, mut unused) = (0.0, 0.0);
+        // SAFETY: this window owns the host, which writes both numbers.
+        let known = unsafe { sys::BK_window_wm_get(n, c"scale".as_ptr(), &raw mut scale, &raw mut unused) };
+        if known != 0 && scale > 0.0 { (scale as f32).clamp(0.5, 4.0) } else { self.scale }
+    }
+
+    fn configure(&mut self, phys: (i32, i32), scale: f32, app: &mut App) {
+        if phys.0 <= 0 || phys.1 <= 0 || (phys == self.phys && scale == self.scale) {
+            return;
+        }
+        if scale != self.scale {
+            let ratio = self.scale / scale;
+            self.pointer = (self.pointer.0 * ratio, self.pointer.1 * ratio);
+            self.scale = scale;
+            self.caches.set_scale(scale);
+        }
+        self.phys = phys;
+        // The kit reports the canvas size after arranging the tree, before drawing it.
+        // Replace the display list now: a timer can be starved for the whole drag.
+        self.rebuild(app);
+    }
+
     // -- render -----------------------------------------------------------------------------
 
     fn rebuild(&mut self, app: &mut App) {
+        // Rebuilds can also run outside the window's native message handler.
+        // SAFETY: the single UI thread owns the kit's current widget metrics.
+        let previous = unsafe { sys::BK_scale() };
+        unsafe { sys::BK_set_scale(self.scale) };
         // A view can read its previous bounds, or query a container whose size depends on
         // its children. Settle those dependencies before painting this frame, even when
         // the next input changes the viewport again. Bound cyclic layouts to four passes.
@@ -1423,6 +1458,7 @@ impl Window {
                 break;
             }
         }
+        unsafe { sys::BK_set_scale(previous) };
     }
 
     /// False when layout needs another pass before the view can be painted.
@@ -1623,14 +1659,7 @@ impl Window {
         let (x, y) = (ev.a as f32 / self.scale, ev.b as f32 / self.scale);
         match ev.kind {
             sys::BK_EV_CONFIGURE => {
-                let phys = (ev.a as i32, ev.b as i32);
-                if phys != self.phys && phys.0 > 0 && phys.1 > 0 {
-                    self.phys = phys;
-                    // The kit reports the canvas size after arranging the tree, before
-                    // drawing it. Replace the display list now: a timer can be starved
-                    // for the whole drag while the kit keeps presenting the old list.
-                    self.rebuild(app);
-                }
+                self.configure((ev.a as i32, ev.b as i32), self.native_scale(), app);
             }
             sys::BK_EV_MOTION | sys::BK_EV_ENTER => {
                 self.pointer = (x, y);
